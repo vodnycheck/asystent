@@ -11,7 +11,7 @@ puppeteerExtra.use(StealthPlugin());
 // --- Config ---
 const DEBUG = process.env.DEBUG === '1';
 const BASE_DIR = __dirname;
-const DB_PATH = path.join(BASE_DIR, 'librus.db');
+const DB_PATH = process.env.LIBRUS_DB_PATH || path.join(BASE_DIR, 'librus.db');
 
 // Polite delays (ms) — don't hammer the server
 const DELAY_BETWEEN_PAGES = 2000;      // between major page navigations
@@ -85,6 +85,8 @@ try { db.exec('UPDATE announcements SET delivered = sent WHERE delivered = 0 AND
 
 const stmts = {
   msgExists: db.prepare('SELECT 1 FROM messages WHERE id = ?'),
+  msgBodyById: db.prepare('SELECT body, link FROM messages WHERE id = ?'),
+  msgUpdateBody: db.prepare("UPDATE messages SET body = ?, link = ? WHERE id = ? AND (body = '' OR body IS NULL)"),
   msgInsert: db.prepare('INSERT OR IGNORE INTO messages (id, date, subject, sender, snippet, body, link, delivered) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'),
   annExists: db.prepare('SELECT 1 FROM announcements WHERE id = ?'),
   annInsert: db.prepare('INSERT OR IGNORE INTO announcements (id, title, date, author, summary, content, audience, link, delivered) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'),
@@ -113,12 +115,30 @@ async function login(page) {
   log('Navigating to Librus portal...');
   await page.goto(PORTAL_URL, { waitUntil: 'networkidle2', timeout: 30000 });
 
-  // Accept cookies if present
-  try {
-    await page.waitForSelector('.modal-button__primary', { timeout: 5000 });
-    await page.click('.modal-button__primary');
-    await sleep(1000);
-  } catch { /* no cookie modal */ }
+  // Save the portal's default cookie choice (necessary cookies only) if the
+  // privacy dialog is shown. Older versions used a different button layout.
+  const clickVisibleButton = async label => page.evaluate(text => {
+    const button = [...document.querySelectorAll('button')].find(el =>
+      el.textContent.trim() === text && el.getClientRects().length > 0
+    );
+    if (!button) return false;
+    button.click();
+    return true;
+  }, label);
+  if (await clickVisibleButton('Ustawienia zaawansowane')) {
+    await page.waitForFunction(
+      () => [...document.querySelectorAll('button')].some(el => el.textContent.trim() === 'Zapisz'),
+      { timeout: 10000 }
+    );
+    await clickVisibleButton('Zapisz');
+    await sleep(500);
+  } else {
+    try {
+      await page.waitForSelector('.modal-button__primary', { timeout: 1500 });
+      await page.click('.modal-button__primary');
+      await sleep(500);
+    } catch { /* no cookie modal */ }
+  }
 
   // Open the responsive Synergia menu, then follow its current login link.
   const isVisibleMenuButton = async () => {
@@ -139,14 +159,7 @@ async function login(page) {
     () => [...document.querySelectorAll('button')].some(el => el.textContent.trim() === 'LIBRUS Synergia' && el.getClientRects().length > 0),
     { timeout: 10000 }
   );
-  const menuButtons = await page.$$('button');
-  for (const button of menuButtons) {
-    const matches = await button.evaluate(el => el.textContent.trim() === 'LIBRUS Synergia' && el.getClientRects().length > 0);
-    if (matches) {
-      await button.click();
-      break;
-    }
-  }
+  await clickVisibleButton('LIBRUS Synergia');
   await page.waitForSelector('a[href="/rodzina/synergia/loguj"]', { visible: true, timeout: 10000 });
   await Promise.all([
     page.waitForNavigation({ waitUntil: 'networkidle2', timeout: 15000 }).catch(() => {}),
@@ -189,15 +202,22 @@ async function login(page) {
 // --- Scrape Messages (list only) ---
 async function scrapeMessageList(page) {
   log('Scraping message list...');
-  await page.goto(MESSAGES_URL, { waitUntil: 'networkidle2', timeout: 30000 });
+  // Follow Synergia's own messages entry first; it initializes the SSO session
+  // for the newer inbox application on a separate subdomain.
+  await page.goto(`${SYNERGIA_BASE}/wiadomosci3`, { waitUntil: 'networkidle2', timeout: 30000 });
+  if (!page.url().startsWith(MESSAGES_URL)) {
+    await page.goto(MESSAGES_URL, { waitUntil: 'networkidle2', timeout: 30000 });
+  }
   if (!(await page.$('table.MuiTable-root'))) {
-    throw new Error('Messages table was not found; the session may have expired or Librus changed its page layout');
+    const current = new URL(page.url());
+    throw new Error(`Messages table was not found at ${current.origin}${current.pathname} (${await page.title()}); the session may have expired or Librus changed its page layout`);
   }
   const messages = [];
+  let detailBodiesCaptured = 0;
   for (let pageNumber = 0; pageNumber < 100; pageNumber++) {
     const pageMessages = await page.evaluate(() => {
       const rows = [...document.querySelectorAll('table.MuiTable-root tbody tr')];
-      return rows.flatMap(row => {
+      return rows.flatMap((row, rowIndex) => {
         const cells = [...row.querySelectorAll(':scope > td')];
         if (cells.length < 5 || !row.querySelector('input[type="checkbox"]')) return [];
         const sender = (cells[1].innerText || '').trim();
@@ -205,10 +225,94 @@ async function scrapeMessageList(page) {
         const date = (cells[4].innerText || '').trim();
         if (!sender && !subject && !date) return [];
         const subjectLink = cells[2].querySelector('a[href]') || row.querySelector('a[href]');
-        return [{ date, subject, sender, snippet: '', body: '', link: subjectLink ? subjectLink.href : '' }];
+        return [{ date, subject, sender, snippet: '', body: '', link: subjectLink ? subjectLink.href : '', rowIndex }];
       });
     });
+    log(`Message list page ${pageNumber + 1}: ${pageMessages.length} rows`);
+    for (const message of pageMessages) {
+      const key = [message.date, message.sender, message.subject].join('\n').toLocaleLowerCase();
+      message.id = `msg-${crypto.createHash('sha256').update(key).digest('hex').slice(0, 24)}`;
+    }
     messages.push(...pageMessages);
+
+    // The current inbox uses clickable rows rather than links. Open only new
+    // messages or older records whose body has not yet been saved.
+    for (const message of pageMessages) {
+      const saved = stmts.msgBodyById.get(message.id);
+      const savedBody = saved?.body;
+      if (savedBody) message.body = savedBody;
+      if (saved?.link) message.link = saved.link;
+      if (savedBody) continue;
+      if (saved?.link) continue;
+      const rowHandles = await page.$$('table.MuiTable-root tbody tr');
+      let row = null;
+      for (const candidate of rowHandles) {
+        const matchesMessage = await candidate.evaluate((element, expected) => {
+          const cells = [...element.querySelectorAll(':scope > td')];
+          if (cells.length < 5) return false;
+          return (cells[1].innerText || '').trim() === expected.sender &&
+            (cells[2].innerText || '').trim() === expected.subject &&
+            (cells[4].innerText || '').trim() === expected.date;
+        }, message);
+        if (matchesMessage) {
+          row = candidate;
+          break;
+        }
+      }
+      if (!row) {
+        const visibleRows = await page.$$eval('table.MuiTable-root tbody tr input[type="checkbox"]', elements => elements.length).catch(() => 0);
+        log(`Could not find message row ${message.rowIndex}; ${visibleRows} inbox rows are currently available`);
+        continue;
+      }
+      const inboxUrl = page.url();
+      try {
+        await row.click();
+        await page.waitForFunction(
+          previousUrl => location.href !== previousUrl,
+          { timeout: 5000 },
+          inboxUrl
+        );
+        await page.waitForFunction(
+          () => Boolean(document.querySelector('.MuiDrawer-root')),
+          { timeout: 5000 }
+        );
+        await waitForMessageDetail(page);
+        const detail = await page.evaluate(() => {
+          const panels = [...document.querySelectorAll('.MuiPaper-root')]
+            .filter(element => element.getClientRects().length &&
+              !element.classList.contains('MuiDrawer-paper') &&
+              (element.innerText || '').trim().length > 60)
+            .sort((a, b) => b.innerText.trim().length - a.innerText.trim().length);
+          return panels.length ? panels[0].innerText.trim() : '';
+        });
+        if (detail) {
+          message.body = detail;
+          detailBodiesCaptured++;
+        }
+        log(`Message detail capture row ${message.rowIndex}: ${detail.length} characters`);
+        if (page.url() !== inboxUrl && page.url().startsWith('https://wiadomosci.librus.pl/')) {
+          message.link = page.url();
+          await page.goBack({ waitUntil: 'domcontentloaded', timeout: 10000 }).catch(() => {});
+          await page.waitForSelector('table.MuiTable-root', { timeout: 10000 });
+          await page.waitForFunction(
+            () => document.querySelectorAll('table.MuiTable-root tbody tr input[type="checkbox"]').length > 0,
+            { timeout: 15000 }
+          );
+        } else {
+          await page.keyboard.press('Escape').catch(() => {});
+        }
+      } catch (error) {
+        log(`Could not read message detail for ${message.id}: ${error.message}`);
+        if (page.url() !== inboxUrl && page.url().startsWith('https://wiadomosci.librus.pl/')) {
+          await page.goBack({ waitUntil: 'domcontentloaded', timeout: 10000 }).catch(() => {});
+          await page.waitForSelector('table.MuiTable-root', { timeout: 10000 }).catch(() => {});
+          await page.waitForFunction(
+            () => document.querySelectorAll('table.MuiTable-root tbody tr input[type="checkbox"]').length > 0,
+            { timeout: 15000 }
+          ).catch(() => {});
+        }
+      }
+    }
 
     const nextPage = await page.$('button[aria-label="Następna strona"]');
     if (!nextPage || await nextPage.evaluate(button => button.disabled)) break;
@@ -225,39 +329,61 @@ async function scrapeMessageList(page) {
     }
   }
 
-  for (const message of messages) {
-    const key = [message.date, message.sender, message.subject].join('\n').toLocaleLowerCase();
-    message.id = `msg-${crypto.createHash('sha256').update(key).digest('hex').slice(0, 24)}`;
-  }
-
-  log(`Found ${messages.length} messages in list`);
+  log(`Found ${messages.length} messages in list; opened ${detailBodiesCaptured} message details`);
   return messages;
 }
 
-// Message list rows can link to their detail page. Capture full text for new
-// messages when the current UI exposes those links; keep the list record if it
-// does not, and make the limitation visible in the run log.
+// Message detail content is in the central paper panel; the similarly named
+// drawer is only the navigation menu. Wait for the message card to finish loading.
+async function waitForMessageDetail(page) {
+  await page.waitForFunction(
+    () => {
+      const loading = [...document.querySelectorAll('.MuiCircularProgress-root, [role="progressbar"]')]
+        .some(element => element.getClientRects().length > 0);
+      const content = [...document.querySelectorAll('.MuiPaper-root:not(.MuiDrawer-paper)')]
+        .some(element => element.getClientRects().length > 0 && (element.innerText || '').trim().length > 60);
+      return !loading && content;
+    },
+    { timeout: 20000 }
+  );
+}
+
+// Capture full message text for all known detail links, not just newly seen
+// messages. This also backfills records created by earlier list-only runs.
 async function scrapeMessageBodies(page, messages) {
   let captured = 0;
+  let missingLink = 0;
   for (const message of messages) {
-    if (!message.link || !/^https:\/\/wiadomosci\.librus\.pl\//.test(message.link)) continue;
+    if (message.body) {
+      captured++;
+      continue;
+    }
+    if (!message.link || !/^https:\/\/wiadomosci\.librus\.pl\//.test(message.link)) {
+      missingLink++;
+      continue;
+    }
     try {
       await page.goto(message.link, { waitUntil: 'domcontentloaded', timeout: 20000 });
-      await sleep(500);
       if (page.url().includes('/session-expired')) {
         throw new Error('Librus message session expired while opening the message');
       }
+      await waitForMessageDetail(page);
       message.body = await page.evaluate(() => {
-        const content = document.querySelector('[data-testid*="message-content"], [class*="messageContent"], [class*="message-content"], article, main, [role="main"]');
-        return (content || document.body).innerText.trim();
+        const panels = [...document.querySelectorAll('.MuiPaper-root')]
+          .filter(element => element.getClientRects().length &&
+            !element.classList.contains('MuiDrawer-paper') &&
+            (element.innerText || '').trim().length > 60)
+          .sort((a, b) => b.innerText.trim().length - a.innerText.trim().length);
+        return panels.length ? panels[0].innerText.trim() : '';
       });
       if (message.body) captured++;
+      log(`Message detail capture: ${message.body.length} characters`);
     } catch (error) {
       log(`Could not open message detail for ${message.id}: ${error.message}`);
     }
   }
-  if (messages.length && captured < messages.length) {
-    log(`Message details captured for ${captured}/${messages.length} new messages; remaining records contain list metadata only`);
+  if (messages.length && (captured < messages.length || missingLink > 0)) {
+    log(`Message details captured for ${captured}/${messages.length}; ${missingLink} records have no direct detail link yet`);
   }
 }
 
@@ -385,7 +511,7 @@ async function main() {
     // 2. Identify new messages
     const newMessages = messages.filter(m => !stmts.msgExists.get(m.id));
     log(`New messages: ${newMessages.length}`);
-    await scrapeMessageBodies(page, newMessages);
+    await scrapeMessageBodies(page, messages);
 
     // 3. Scrape announcements
     await sleep(DELAY_BETWEEN_PAGES);
@@ -402,6 +528,11 @@ async function main() {
     const insertAll = db.transaction(() => {
       for (const m of newMessages) {
         stmts.msgInsert.run(m.id, m.date, m.subject, m.sender, m.snippet, m.body, m.link, isInitialBaseline ? 1 : 0);
+      }
+      for (const m of messages) {
+        if (m.body && stmts.msgExists.get(m.id)) {
+          stmts.msgUpdateBody.run(m.body, m.link, m.id);
+        }
       }
       for (const a of newAnnouncements) {
         stmts.annInsert.run(a.id, a.title, a.date, a.author, a.summary, a.content, a.audience, a.link, isInitialBaseline ? 1 : 0);
