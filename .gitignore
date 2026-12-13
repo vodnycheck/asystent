@@ -1,0 +1,12 @@
+node_modules/
+.env
+.env.*
+!.env.school.example
+librus.db
+librus.db-*
+state.json
+run.log
+debug-*.png
+*.sqlite
+*.sqlite3
+.DS_Store

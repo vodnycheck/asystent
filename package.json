@@ -1,0 +1,16 @@
+{
+  "name": "librus-watcher",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Monitors Librus Synergia for new messages and announcements",
+  "scripts": {
+    "start": "bash run.sh",
+    "check": "node browser_worker.js state.json"
+  },
+  "dependencies": {
+    "better-sqlite3": "^12.6.2",
+    "puppeteer": "^24.0.0",
+    "puppeteer-extra": "^3.3.6",
+    "puppeteer-extra-plugin-stealth": "^2.11.2"
+  }
+}
