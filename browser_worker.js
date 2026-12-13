@@ -190,6 +190,9 @@ async function login(page) {
 async function scrapeMessageList(page) {
   log('Scraping message list...');
   await page.goto(MESSAGES_URL, { waitUntil: 'networkidle2', timeout: 30000 });
+  if (!(await page.$('table.MuiTable-root'))) {
+    throw new Error('Messages table was not found; the session may have expired or Librus changed its page layout');
+  }
   const messages = [];
   for (let pageNumber = 0; pageNumber < 100; pageNumber++) {
     const pageMessages = await page.evaluate(() => {
@@ -201,7 +204,8 @@ async function scrapeMessageList(page) {
         const subject = (cells[2].innerText || '').trim();
         const date = (cells[4].innerText || '').trim();
         if (!sender && !subject && !date) return [];
-        return [{ date, subject, sender, snippet: '', body: '', link: '' }];
+        const subjectLink = cells[2].querySelector('a[href]') || row.querySelector('a[href]');
+        return [{ date, subject, sender, snippet: '', body: '', link: subjectLink ? subjectLink.href : '' }];
       });
     });
     messages.push(...pageMessages);
@@ -230,11 +234,41 @@ async function scrapeMessageList(page) {
   return messages;
 }
 
+// Message list rows can link to their detail page. Capture full text for new
+// messages when the current UI exposes those links; keep the list record if it
+// does not, and make the limitation visible in the run log.
+async function scrapeMessageBodies(page, messages) {
+  let captured = 0;
+  for (const message of messages) {
+    if (!message.link || !/^https:\/\/wiadomosci\.librus\.pl\//.test(message.link)) continue;
+    try {
+      await page.goto(message.link, { waitUntil: 'domcontentloaded', timeout: 20000 });
+      await sleep(500);
+      if (page.url().includes('/session-expired')) {
+        throw new Error('Librus message session expired while opening the message');
+      }
+      message.body = await page.evaluate(() => {
+        const content = document.querySelector('[data-testid*="message-content"], [class*="messageContent"], [class*="message-content"], article, main, [role="main"]');
+        return (content || document.body).innerText.trim();
+      });
+      if (message.body) captured++;
+    } catch (error) {
+      log(`Could not open message detail for ${message.id}: ${error.message}`);
+    }
+  }
+  if (messages.length && captured < messages.length) {
+    log(`Message details captured for ${captured}/${messages.length} new messages; remaining records contain list metadata only`);
+  }
+}
+
 // --- Scrape Announcements ---
 async function scrapeAnnouncements(page) {
   log('Scraping announcements...');
   await sleep(DELAY_BETWEEN_PAGES);
   await page.goto(ANNOUNCEMENTS_URL, { waitUntil: 'networkidle2', timeout: 30000 });
+  if (!(await page.$('table.decorated.big.center.printable.margin-top'))) {
+    throw new Error('Announcements table was not found; the session may have expired or Librus changed its page layout');
+  }
   const announcements = await page.evaluate(() => {
     const results = [];
     const tables = document.querySelectorAll('table.decorated.big.center.printable.margin-top');
@@ -288,6 +322,9 @@ async function scrapeGrades(page) {
   log('Scraping grades...');
   await sleep(DELAY_BETWEEN_PAGES);
   await page.goto(GRADES_URL, { waitUntil: 'networkidle2', timeout: 30000 });
+  if (!(await page.$('table.decorated.stretch.newSchemaGradesByStudentTable'))) {
+    throw new Error('Grades table was not found; the session may have expired or Librus changed its page layout');
+  }
   const grades = await page.evaluate(() => {
     const table = document.querySelector('table.decorated.stretch.newSchemaGradesByStudentTable');
     if (!table) return [];
@@ -348,6 +385,7 @@ async function main() {
     // 2. Identify new messages
     const newMessages = messages.filter(m => !stmts.msgExists.get(m.id));
     log(`New messages: ${newMessages.length}`);
+    await scrapeMessageBodies(page, newMessages);
 
     // 3. Scrape announcements
     await sleep(DELAY_BETWEEN_PAGES);

@@ -8,7 +8,7 @@
 - [ ] Verify login and extraction for grades, private messages, and school announcements against the current Librus UI.
 - [ ] Confirm that message records contain the full message text and that all pages of each section are covered.
 - [ ] Exercise a second run and confirm that unchanged data produces no new items while an actual change is detected once.
-- [ ] Add clear health checks for missing or changed page structures so an empty scrape cannot silently become a successful baseline.
+- [x] Add clear health checks for missing or changed page structures so an empty scrape cannot silently become a successful baseline.
 
 ## Next milestone: Telegram delivery
 
