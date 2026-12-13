@@ -5,7 +5,7 @@
   "description": "Monitors Librus Synergia for new messages and announcements",
   "scripts": {
     "start": "bash run.sh",
-    "check": "node browser_worker.js state.json"
+    "check": "bash run.sh --force"
   },
   "dependencies": {
     "better-sqlite3": "^12.6.2",

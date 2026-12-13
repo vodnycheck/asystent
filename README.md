@@ -1,25 +1,36 @@
 # LibrusWatcher
 
-LibrusWatcher checks Librus Synergia for messages, announcements, and grade changes, stores results in a local SQLite database, and emits new or changed items as JSON for a delivery process. The message inbox is served by Librus's newer inbox application. The planned next step is to change the delivery path and connect an LLM with a Telegram bot.
+LibrusWatcher signs in to Librus Synergia, collects grades, private messages, and school announcements, and stores them locally in SQLite. The first successful run creates a baseline. Later runs compare the site with that baseline and print only newly discovered messages and announcements or changed grade snapshots as JSON. Telegram delivery and LLM processing are planned separately; neither is enabled yet.
 
 ## Requirements
 
-- Node.js 22 or compatible
+- Node.js 22 or a compatible version
+- npm
 - Chromium dependencies required by Puppeteer
 - Librus Synergia credentials
 
-## Local setup
+## Setup
 
-1. Install dependencies with `npm ci`.
-2. Copy `.env.school.example` to `.env.school` and fill in `LIBRUS_LOGIN` and `LIBRUS_PASSWORD`.
-3. Run `bash run.sh` (or `bash run.sh --force` to bypass the weekday check).
+1. Copy `.env.school.example` to `.env` (or `.env.school`) and set `LIBRUS_LOGIN` and `LIBRUS_PASSWORD`.
+2. Keep the credentials file private. The runner sets a restrictive `umask`; do not commit `.env`, `.env.school`, databases, logs, screenshots, or school data.
+3. Install dependencies with `npm ci`.
+4. Run `bash run.sh --force` to perform the initial baseline now, including on a weekend. Regular `bash run.sh` skips weekends.
 
-The scraper creates `librus.db` locally. The database, credentials, runtime state, logs, and debug screenshots are excluded from Git.
+The runner prefers `.env.school` when both credential files exist, then falls back to `.env`. The first run stores the current data without emitting it as new. Subsequent runs write a JSON object with undelivered changes to standard output. The local database is `librus.db`; operational logs go to `run.log`.
 
-## Database queries
+## Data inspection
 
-`query.js` supports listing and searching messages and announcements, listing the latest grade snapshots, fetching individual records, and displaying database statistics. Run `node query.js` without arguments for usage.
+Use `node query.js` without arguments to see the available commands. For example:
 
-## Privacy
+```sh
+node query.js stats
+node query.js grades 20
+node query.js messages 10
+node query.js announcements 10
+```
 
-Do not commit `.env.school`, `librus.db`, runtime logs, screenshots, or exported school data. Keep any credentials used by future integrations in local environment configuration or a secrets manager.
+The database contains message and announcement records plus the most recent grade snapshot per subject. The worker uses database transactions and stable identifiers to make repeat runs idempotent. Treat the database and exported output as sensitive school data.
+
+## Development status
+
+See [the project plan](docs/PLAN.md) for milestones, including Telegram delivery and LLM processing. Current browser selectors and login behavior can change when Librus updates its portal; verify each data section during a real run and fail visibly if the page layout changes.

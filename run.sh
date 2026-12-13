@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 set -e
+umask 077
 
 BASE_DIR=$(cd "$(dirname "$0")" && pwd)
 ENV_FILE="$BASE_DIR/.env.school"
+if [ ! -f "$ENV_FILE" ] && [ -f "$BASE_DIR/.env" ]; then
+  ENV_FILE="$BASE_DIR/.env"
+fi
 LOG="$BASE_DIR/run.log"
 
 # Default: run on weekdays only (use --force to bypass)

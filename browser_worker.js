@@ -68,6 +68,10 @@ db.exec(`
     observed_at TEXT DEFAULT (datetime('now')),
     delivered INTEGER DEFAULT 0
   );
+  CREATE TABLE IF NOT EXISTS metadata (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
 `);
 
 // Migrations for existing DBs
@@ -81,15 +85,15 @@ try { db.exec('UPDATE announcements SET delivered = sent WHERE delivered = 0 AND
 
 const stmts = {
   msgExists: db.prepare('SELECT 1 FROM messages WHERE id = ?'),
-  msgInsert: db.prepare('INSERT OR IGNORE INTO messages (id, date, subject, sender, snippet, body, link, delivered) VALUES (?, ?, ?, ?, ?, ?, ?, 0)'),
+  msgInsert: db.prepare('INSERT OR IGNORE INTO messages (id, date, subject, sender, snippet, body, link, delivered) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'),
   annExists: db.prepare('SELECT 1 FROM announcements WHERE id = ?'),
-  annInsert: db.prepare('INSERT OR IGNORE INTO announcements (id, title, date, author, summary, content, audience, link, delivered) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)'),
+  annInsert: db.prepare('INSERT OR IGNORE INTO announcements (id, title, date, author, summary, content, audience, link, delivered) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'),
   gradeById: db.prepare('SELECT fingerprint FROM grades WHERE id = ?'),
   gradeUpsert: db.prepare(`INSERT INTO grades (id, user_id, subject_id, subject, values_json, fingerprint, delivered)
-    VALUES (?, ?, ?, ?, ?, ?, 0)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET user_id = excluded.user_id, subject_id = excluded.subject_id,
       subject = excluded.subject, values_json = excluded.values_json, fingerprint = excluded.fingerprint,
-      observed_at = datetime('now'), delivered = 0`),
+      observed_at = datetime('now'), delivered = excluded.delivered`),
   undeliveredMessages: db.prepare('SELECT * FROM messages WHERE delivered = 0 ORDER BY date DESC'),
   undeliveredAnnouncements: db.prepare('SELECT * FROM announcements WHERE delivered = 0 ORDER BY date DESC'),
   undeliveredGrades: db.prepare('SELECT * FROM grades WHERE delivered = 0 ORDER BY subject'),
@@ -332,6 +336,7 @@ async function main() {
   });
 
   try {
+    const isInitialBaseline = !db.prepare("SELECT 1 FROM metadata WHERE key = 'initialized'").get();
     const page = await browser.newPage();
     await page.setViewport({ width: 1280, height: 900 });
 
@@ -358,17 +363,18 @@ async function main() {
     // 5. Insert new items into DB first (so they're available for undelivered query)
     const insertAll = db.transaction(() => {
       for (const m of newMessages) {
-        stmts.msgInsert.run(m.id, m.date, m.subject, m.sender, m.snippet, m.body, m.link);
+        stmts.msgInsert.run(m.id, m.date, m.subject, m.sender, m.snippet, m.body, m.link, isInitialBaseline ? 1 : 0);
       }
       for (const a of newAnnouncements) {
-        stmts.annInsert.run(a.id, a.title, a.date, a.author, a.summary, a.content, a.audience, a.link);
+        stmts.annInsert.run(a.id, a.title, a.date, a.author, a.summary, a.content, a.audience, a.link, isInitialBaseline ? 1 : 0);
       }
       for (const g of changedGrades) {
-        stmts.gradeUpsert.run(g.id, g.userId, g.subjectId, g.subject, g.valuesJson, g.fingerprint);
+        stmts.gradeUpsert.run(g.id, g.userId, g.subjectId, g.subject, g.valuesJson, g.fingerprint, isInitialBaseline ? 1 : 0);
       }
+      db.prepare("INSERT INTO metadata (key, value) VALUES ('initialized', datetime('now')) ON CONFLICT(key) DO NOTHING").run();
     });
     insertAll();
-    log(`DB updated: ${newMessages.length} new messages, ${newAnnouncements.length} new announcements, ${changedGrades.length} changed grade summaries.`);
+    log(`${isInitialBaseline ? 'Baseline' : 'DB updated'}: ${newMessages.length} messages, ${newAnnouncements.length} announcements, ${changedGrades.length} grade snapshots.`);
 
     // 6. Output ALL undelivered items (includes newly scraped + previously scraped but not yet delivered)
     const undeliveredMsgs = stmts.undeliveredMessages.all();
