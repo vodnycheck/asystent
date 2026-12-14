@@ -19,7 +19,7 @@
 - [x] Send only undelivered changes, checkpoint confirmed message parts, honor rate limits, and hold ambiguous sends for review instead of blindly resending.
 - [x] Format separate alerts for new messages, announcements, and grade changes.
 - [x] Add local queue preview, recipient verification, and setup documentation.
-- [ ] Configure the real bot token and recipient, verify live delivery, and confirm a second delivery run sends nothing again.
+- [x] Configure the real bot token and recipient, verify live delivery, and confirm a second delivery run sends nothing again.
 
 ## Later milestone: LLM processing
 
@@ -43,3 +43,4 @@
 - The repository excludes credentials, the local database, and run logs.
 - Twelve synthetic Telegram tests cover per-record acknowledgements, partial sends, rate limits, ambiguous outcomes and manual confirmation, grade snapshot history, disabled delivery, missing message bodies, Unicode splitting, sanitized API errors, and sender locking. No real Telegram messages were sent during these tests.
 - A live Librus collection with Telegram disabled successfully saved a new announcement and queued it for later delivery.
+- Live Telegram verification on 2026-12-14 delivered seven queued notifications (one private message and six announcements). The immediate second delivery run sent zero messages and the queue was empty.
