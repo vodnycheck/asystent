@@ -6,6 +6,8 @@ librus.db
 librus.db-*
 state.json
 run.log
+cron.log
+.cron.lock
 debug-*.png
 *.sqlite
 *.sqlite3

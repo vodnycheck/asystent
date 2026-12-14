@@ -18,6 +18,20 @@ LibrusWatcher signs in to Librus Synergia, collects grades, private messages, an
 
 The runner prefers `.env.school` when both credential files exist, then falls back to `.env`. The first run stores the current data without emitting it as new. Subsequent runs write a JSON object with undelivered changes to standard output. The local database is `librus.db`; operational logs go to `run.log`.
 
+## Scheduled runs
+
+The workstation runs `cron.sh` through the user's crontab every Monday through Friday at **15:40 Europe/Warsaw**. The system timezone must remain Europe/Warsaw; cron follows that timezone, including daylight saving time.
+
+The installed cron entry uses an absolute path to this checkout:
+
+```cron
+40 15 * * 1-5 /bin/bash /absolute/path/to/librus-watcher/cron.sh
+```
+
+The wrapper sets the working directory and Node.js path, prevents overlapping scheduled runs with `flock`, and limits each run to 15 minutes. It writes output to the ignored local `cron.log`; scraper diagnostics remain in `run.log`. Changes remain undelivered in SQLite until delivery is implemented. Keep both logs private because output can contain school data.
+
+Use `crontab -l` to inspect the installed schedule and `crontab -e` to change it. The computer must be awake at the scheduled time; cron does not replay runs missed while it is off or suspended.
+
 ## Data inspection
 
 Use `node query.js` without arguments to see the available commands. For example:

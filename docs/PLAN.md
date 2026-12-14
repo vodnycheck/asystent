@@ -32,7 +32,7 @@
 
 - [ ] Add structured run summaries and alert on authentication failures or scraper layout changes.
 - [ ] Document backup, retention, and deletion of the local database.
-- [ ] Choose and document a daily schedule after the local workflow is proven.
+- [x] Run through the user's crontab Monday through Friday at 15:40 Europe/Warsaw, with overlap protection and private local logs.
 
 ## Latest verification
 
