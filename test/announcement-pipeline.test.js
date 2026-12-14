@@ -45,6 +45,26 @@ test('chunks cover all UTF-8 text without truncating or splitting characters', (
   assert.equal(chunks.join(''), text); assert.ok(chunks.every(value => Buffer.byteLength(value) <= 6000));
 });
 
+test('every source chunk reaches extraction and verification receives the complete original', async t => {
+  const db = fixture(t); const item = { ...source, content: 'Ogłoszenie dla wszystkich rodziców.\n' + 'Dalsza treść żółć 😀. '.repeat(1300) };
+  let extracted = ''; let wholeSource; let audienceId;
+  const client = { run: async task => {
+    let result;
+    if (task.stage === 'extract') {
+      extracted += task.input.cytaty.map(quote => quote.tekst).join('');
+      audienceId ||= task.input.cytaty.find(quote => quote.tekst.includes('wszystkich rodziców'))?.id;
+      result = { quote_ids: task.input.cytaty.map(quote => quote.id) };
+    } else if (task.stage === 'filter') result = { decision: 'include', audience_scope: 'all', audience_quote_ids: [audienceId], evidence_quote_ids: [audienceId], reason_pl: 'Cała szkoła' };
+    else if (task.stage === 'summarize') result = { title_ru: 'Школа', summary_ru: 'Объявление для всех родителей.', evidence_quote_ids: [audienceId] };
+    else { wholeSource = task.input.tekst_zrodlowy; result = { decision_supported: true, summary_supported: true, issues_pl: [] }; }
+    llm.validateSchema(task.schema, result); task.validate?.(result); return result;
+  } };
+  const result = await pipeline.analyze(db, item, { client, ctx: pipeline.context(env), runId: 'long-source' });
+  assert.equal(result.status, 'ready');
+  assert.equal(extracted, item.title + '\n' + item.content);
+  assert.equal(wholeSource, extracted);
+});
+
 test('stages preserve original source, aggregate all included announcements, and acknowledge only digest members', async t => {
   const db = fixture(t); insert(db); insert(db, { ...source, id: 'b' });
   const stages = [];
@@ -138,6 +158,46 @@ test('a model cannot exclude an activity by inventing its recipient class', asyn
   const db = fixture(t); const item = { ...source, content: 'Pływanie synchroniczne jest odwołane.' }; insert(db,item);
   const result = await pipeline.prepare(db, { env, client: model({ decision: 'exclude', item }) });
   assert.equal(result.review, 1); assert.equal(result.digest, null);
+});
+
+test('a model cannot include an activity by inventing a schoolwide audience', async t => {
+  const db = fixture(t); const item = { ...source, content: 'Pływanie synchroniczne jest odwołane.' }; insert(db,item);
+  const result = await pipeline.prepare(db, { env, client: model({ item }) });
+  assert.equal(result.review, 1); assert.equal(result.digest, null);
+});
+
+test('included audiences require source scope, and grade-restricted notices are not schoolwide', () => {
+  const profile = { rocznik: 2, oddzial: null };
+  assert.equal(pipeline.inclusionHasScope({ audience_scope: 'all', audience_quotes: ['Odwołanie zajęć'] }, profile), false);
+  assert.equal(pipeline.inclusionHasScope({ audience_scope: 'all', audience_quotes: ['Dla wszystkich rodziców uczniów klasy 7.'] }, profile), false);
+  assert.equal(pipeline.inclusionHasScope({ audience_scope: 'all', audience_quotes: ['Ogłoszenie dla wszystkich rodziców.'] }, profile), true);
+  const decision = { audience_scope: 'all', audience_quotes: ['Ogłoszenie dla rodziców uczniów klas 2.'] };
+  assert.equal(pipeline.inclusionHasScope(decision, profile), true);
+  assert.equal(decision.audience_scope, 'target');
+});
+
+test('explicit local mode overrides cloud verification, while auto can use a separate cloud verifier', t => {
+  const db = fixture(t);
+  const local = pipeline.createClients(db, { env: { SUMMARY_BACKEND: 'local', ANNOUNCEMENT_VERIFY_BACKEND: 'cloud' } });
+  assert.equal(local.verifyClient, local.client);
+  const hybrid = pipeline.createClients(db, { env: { SUMMARY_BACKEND: 'auto', ANNOUNCEMENT_VERIFY_BACKEND: 'cloud' } });
+  assert.equal(hybrid.client.config.mode, 'auto'); assert.equal(hybrid.verifyClient.config.mode, 'cloud');
+});
+
+test('one correction is independently checked; persistent errors are held without a retry loop', async t => {
+  for (const correctedSupported of [true, false]) {
+    const db = fixture(t); const base = model(); const stages = [];
+    const verifier = { run: async task => {
+      stages.push(task.stage);
+      if (task.stage === 'repair') return { title_ru: 'Школа закрыта', summary_ru: 'Школа закрыта.', evidence_quote_ids: ['q2'] };
+      return { decision_supported: true, summary_supported: task.stage === 'verify_corrected' && correctedSupported,
+        issues_pl: task.stage === 'verify_corrected' && correctedSupported ? [] : ['Niepotwierdzony obowiązek'] };
+    } };
+    const result = await pipeline.analyze(db, source, { client: base, verifyClient: verifier, ctx: pipeline.context(env), runId: 'repair-test' });
+    assert.deepEqual(stages, ['verify', 'repair', 'verify_corrected']);
+    assert.equal(result.status, correctedSupported ? 'ready' : 'review');
+    assert.ok(result.decision.initial_verification);
+  }
 });
 
 test('digest resumes unsent parts and confirms sources only after the final part', async t => {

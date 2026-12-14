@@ -50,10 +50,10 @@ function context(env = process.env) {
   }
   const policyFile = path.resolve(__dirname, env.ANNOUNCEMENT_POLICY_FILE || 'config/announcement-policy.pl.json');
   const policy = JSON.parse(fs.readFileSync(policyFile, 'utf8'));
-  const prompts = Object.fromEntries(['extract', 'filter', 'summarize', 'verify'].map(stage =>
+  const prompts = Object.fromEntries(['extract', 'filter', 'summarize', 'verify', 'repair'].map(stage =>
     [stage, fs.readFileSync(path.join(__dirname, 'prompts', `${stage}.pl.txt`), 'utf8').trim()]));
   const profile = { rocznik: grade, oddzial: schoolClass || null };
-  return { profile, policy, prompts, recipe: llm.hash(['announcement-pipeline-v1', profile, policy, prompts]) };
+  return { profile, policy, prompts, recipe: llm.hash(['announcement-pipeline-v2', profile, policy, prompts]) };
 }
 
 function queue(db, item) {
@@ -89,11 +89,9 @@ function resolveQuotes(ids, quotes, requireOne = false) {
   return ids.map(id => byId.get(id));
 }
 
-function exclusionHasScope(decision, profile) {
-  if (decision.audience_scope !== 'other_only') return false;
+function audienceClasses(quotes) {
   // Deliberately conservative. Unrecognised wording/roman numerals need review,
   // rather than allowing a model to invent an unrelated class from context.
-  const quotes = decision.audience_quotes.join('\n');
   const references = [...quotes.matchAll(/\bklas(?:a|y|ie|ę|ach|om)?\s+(\d{1,2}[a-z]?(?:(?:\s*[-–,/]\s*|\s+(?:i|oraz)\s+)\d{1,2}[a-z]?)*)(?!\d)/giu)]
     .filter(match => !/\b(?:tej|danej|naszej|swojej)\s+$/iu.test(quotes.slice(0, match.index)) &&
       !/^\s+(?:stycz|lut|mar|kwiet|maj|czerw|lip|sierp|wrze|paź|listop|grud)/iu.test(quotes.slice(match.index + match[0].length)));
@@ -102,11 +100,18 @@ function exclusionHasScope(decision, profile) {
   for (const reference of references) {
     for (const range of reference[1].matchAll(/(\d{1,2})\s*[-–]\s*(\d{1,2})/g)) {
       const start = Number(range[1]); const end = Number(range[2]);
-      if (start > end || start < 1 || end > 12) return false;
+      if (start > end || start < 1 || end > 12) return [];
       for (let grade = start; grade <= end; grade++) classes.push(String(grade));
     }
   }
-  if (!explicitScope || !classes.length) return false;
+  if (!explicitScope || !classes.length || classes.some(value => Number(value.match(/^\d+/)[0]) > 12)) return [];
+  return classes;
+}
+
+function exclusionHasScope(decision, profile) {
+  if (decision.audience_scope !== 'other_only') return false;
+  const classes = audienceClasses(decision.audience_quotes.join('\n'));
+  if (!classes.length) return false;
   return classes.every(value => {
     const grade = Number(value.match(/^\d+/)[0]);
     if (grade < 1 || grade > 12) return false;
@@ -115,7 +120,28 @@ function exclusionHasScope(decision, profile) {
   });
 }
 
-async function analyze(db, item, { client, runId, ctx = context() }) {
+function inclusionHasScope(decision, profile) {
+  const quotes = decision.audience_quotes.join('\n');
+  if (decision.audience_scope === 'all' &&
+      /(?:\b(?:wszyscy|wszystkich|wszystkim)\s+(?:rodzice|rodziców|rodzicom|uczniowie|uczniów|uczniom)(?!\s+(?:uczniów\s+)?klas)|\b(?:całej|całą|cała|całego)\s+(?:szkoł\S*|społecznoś\S*)|\bogólnoszkol\S*|\bszkoła\s+(?:jest|będzie|pozostaje)\s+(?:zamknięta|nieczynna))/iu.test(quotes)) return true;
+  if (!['all', 'target'].includes(decision.audience_scope)) return false;
+  const classes = audienceClasses(quotes);
+  const applies = classes.some(value => Number(value.match(/^\d+/)[0]) === profile.rocznik &&
+    (!profile.oddzial || !/[a-z]$/.test(value) || value === profile.oddzial));
+  if (applies && decision.audience_scope === 'all') decision.audience_scope = 'target';
+  return applies;
+}
+
+function createClients(db, { env = process.env, log = () => {} } = {}) {
+  const client = llm.createClient(db, { env, log });
+  const verification = env.ANNOUNCEMENT_VERIFY_BACKEND || 'same';
+  if (!['same', 'cloud'].includes(verification)) throw new Error('ANNOUNCEMENT_VERIFY_BACKEND must be same or cloud');
+  const verifyClient = verification === 'cloud' && client.config.mode !== 'local' ?
+    llm.createClient(db, { env: { ...env, SUMMARY_BACKEND: 'cloud' }, log }) : client;
+  return { client, verifyClient };
+}
+
+async function analyze(db, item, { client, verifyClient = client, runId, ctx = context() }) {
   db.prepare('INSERT OR IGNORE INTO announcement_recipes(id,profile_json,policy_json,prompts_json) VALUES (?,?,?,?)')
     .run(ctx.recipe, JSON.stringify(ctx.profile), JSON.stringify(ctx.policy), JSON.stringify(ctx.prompts));
   const source = [item.title || '', item.audience || '', item.content || item.summary || ''].filter(Boolean).join('\n');
@@ -140,10 +166,10 @@ async function analyze(db, item, { client, runId, ctx = context() }) {
   const decision = { ...filtered, audience_quotes: resolveQuotes(filtered.audience_quote_ids, evidence),
     evidence_quotes: resolveQuotes(filtered.evidence_quote_ids, evidence) };
   if (decision.audience_scope === 'unknown' ||
-      (decision.decision === 'include' && (decision.audience_scope === 'other_only' || !decision.audience_quote_ids.length)) ||
+      (decision.decision === 'include' && !inclusionHasScope(decision, ctx.profile)) ||
       (decision.decision === 'exclude' && !exclusionHasScope(decision, ctx.profile))) {
     return { status: 'review', decision: { ...decision, decision: 'review',
-      guard_reason_pl: 'Brak jednoznacznego potwierdzenia zakresu odbiorców; automatyczne wykluczenie zablokowane.' }, summary: null };
+      guard_reason_pl: 'Brak jednoznacznego potwierdzenia zakresu odbiorców; automatyczna decyzja zablokowana.' }, summary: null };
   }
   if (decision.decision === 'review') return { status: 'review', decision, summary: null };
   let summary = null;
@@ -155,8 +181,22 @@ async function analyze(db, item, { client, runId, ctx = context() }) {
       } });
     summary = { ...generated, evidence_quotes: resolveQuotes(generated.evidence_quote_ids, evidence) };
   }
-  const verification = await client.run({ runId, stage: 'verify', system: ctx.prompts.verify,
-    input: { ...common, tekst_zrodlowy: source, decyzja: decision, summary }, schema: schemas.verify });
+  const verifyInput = () => ({ ...common, tekst_zrodlowy: source, decyzja: decision, summary });
+  let verification = await verifyClient.run({ runId, stage: 'verify', system: ctx.prompts.verify,
+    input: verifyInput(), schema: schemas.verify });
+  if (verification.decision_supported && !verification.summary_supported && summary) {
+    const initial = verification;
+    const repaired = await verifyClient.run({ runId, stage: 'repair', system: ctx.prompts.repair,
+      input: { ...verifyInput(), uwagi_recenzenta: initial.issues_pl }, schema: quoteSchema(schemas.summarize, evidence),
+      validate: result => {
+        resolveQuotes(result.evidence_quote_ids, evidence, true);
+        if (!/[А-Яа-яЁё]/.test(result.title_ru) || !/[А-Яа-яЁё]/.test(result.summary_ru)) throw new llm.LLMError('Summary must be in Russian');
+      } });
+    summary = { ...repaired, evidence_quotes: resolveQuotes(repaired.evidence_quote_ids, evidence) };
+    verification = await verifyClient.run({ runId, stage: 'verify_corrected', system: ctx.prompts.verify,
+      input: verifyInput(), schema: schemas.verify });
+    decision.initial_verification = initial;
+  }
   if (!verification.decision_supported || !verification.summary_supported || verification.issues_pl.length) {
     return { status: 'review', decision: { ...decision, verification }, summary };
   }
@@ -203,12 +243,12 @@ async function prepare(db, { env = process.env, client, log = () => {} } = {}) {
   })();
   const items = db.prepare("SELECT * FROM announcement_jobs WHERE status IN ('pending','processing','error') ORDER BY rowid").all();
   const runId = llm.hash([ctx.recipe, items.map(item => [item.source_id, item.source_hash])]);
-  const model = client || llm.createClient(db, { env, log });
+  const clients = client ? { client, verifyClient: client } : createClients(db, { env, log });
   let failures = 0;
   for (const item of items) {
     db.prepare("UPDATE announcement_jobs SET status='processing',recipe_hash=?,error=NULL,updated_at=datetime('now') WHERE source_id=?").run(ctx.recipe, item.source_id);
     try {
-      const result = await analyze(db, JSON.parse(item.source_json), { client: model, runId, ctx });
+      const result = await analyze(db, JSON.parse(item.source_json), { ...clients, runId, ctx });
       db.prepare("UPDATE announcement_jobs SET status=?,decision_json=?,summary_json=?,updated_at=datetime('now') WHERE source_id=?")
         .run(result.status, JSON.stringify(result.decision), result.summary ? JSON.stringify(result.summary) : null, item.source_id);
       log(`Announcement ${item.source_id}: ${result.status}`);
@@ -229,4 +269,4 @@ function markDelivered(db, digestId) {
   db.prepare('UPDATE announcements SET delivered=1 WHERE id IN (SELECT source_id FROM announcement_digest_sources WHERE digest_id=?)').run(digestId);
 }
 
-module.exports = { initialize, mode, context, queue, splitBytes, schemas, exclusionHasScope, analyze, prepare, queueDigest, digestText, markDelivered };
+module.exports = { initialize, mode, context, queue, splitBytes, schemas, exclusionHasScope, inclusionHasScope, createClients, analyze, prepare, queueDigest, digestText, markDelivered };

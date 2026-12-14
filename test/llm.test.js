@@ -67,6 +67,17 @@ test('cloud fallback is bounded and paid failures are not replayed after restart
   assert.equal(db.prepare('SELECT sum(reserved_usd)>0 reserved FROM llm_attempts').get().reserved, 1);
 });
 
+test('one eligible cloud failure uses the configured fallback and retains both cost reservations', async t => {
+  const db = fixture(t); const models = [];
+  const client = llm.createClient(db, { env: { ...baseEnv, SUMMARY_BACKEND: 'cloud' }, fetchImpl: async (url, request) => {
+    const model = JSON.parse(request.body).model; models.push(model);
+    return model === 'primary' ? rejected(503) : success(true);
+  } });
+  assert.deepEqual(await client.run(task), { text: 'ok' });
+  assert.deepEqual(models, ['primary', 'fallback']);
+  assert.equal(db.prepare('SELECT count(*) n FROM llm_attempts WHERE reserved_usd>0').get().n, 2);
+});
+
 test('authentication and billing errors never trigger fallback, including on restart', async t => {
   for (const status of [400, 401, 402, 403]) {
     const db = fixture(t); let calls = 0;

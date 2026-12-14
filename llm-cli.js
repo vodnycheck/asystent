@@ -20,6 +20,7 @@ async function main() {
       const config = llm.settings(env);
       console.log(JSON.stringify({ mode: pipeline.mode(env), profile: pipeline.context(env).profile,
         backend: config.mode, localModel: config.localModel, cloudModels: [config.primary, config.fallback],
+        verificationBackend: config.mode === 'local' ? 'local' : (env.ANNOUNCEMENT_VERIFY_BACKEND || 'same'),
         cloudConfigured: !!config.key, maxCostUsd: config.maxCost,
         jobs: db.prepare('SELECT status,count(*) count FROM announcement_jobs GROUP BY status').all(),
         held: db.prepare("SELECT source_id,status,error,decision_json FROM announcement_jobs WHERE status IN ('review','error')").all(),
@@ -32,7 +33,7 @@ async function main() {
       const limit = Number(limitIndex === -1 ? 3 : args[limitIndex + 1]);
       if (!Number.isInteger(limit) || limit < 1 || limit > 20) throw new Error('Preview limit must be 1..20');
       const ctx = pipeline.context(env);
-      const client = llm.createClient(db, { env, log: text => console.error(text) });
+      const clients = pipeline.createClients(db, { env, log: text => console.error(text) });
       const idIndex = args.indexOf('--id');
       const sources = idIndex === -1 ? db.prepare('SELECT * FROM announcements ORDER BY scraped_at DESC,rowid DESC LIMIT ?').all(limit) :
         db.prepare('SELECT * FROM announcements WHERE id=?').all(args[idIndex + 1] || '');
@@ -41,7 +42,7 @@ async function main() {
       const runId = llm.hash(['preview', ctx.recipe, sources]);
       fs.mkdirSync(path.join(__dirname, 'reviews'), { recursive: true, mode: 0o700 });
       for (const source of sources) {
-        const result = await pipeline.analyze(db, source, { client, runId, ctx });
+        const result = await pipeline.analyze(db, source, { ...clients, runId, ctx });
         output.results.push({ source, ...result });
         fs.writeFileSync(path.join(__dirname, 'reviews/announcement-preview.json'), JSON.stringify(output, null, 2), { mode: 0o600 });
         console.log(JSON.stringify({ id: source.id, status: result.status, decision: result.decision.decision }));
