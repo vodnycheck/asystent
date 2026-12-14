@@ -10,6 +10,7 @@ cron.log
 .cron.lock
 .run.lock
 debug-*.png
+reviews/
 *.sqlite
 *.sqlite3
 .DS_Store

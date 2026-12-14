@@ -99,7 +99,7 @@ const stmts = {
       subject = excluded.subject, values_json = excluded.values_json, fingerprint = excluded.fingerprint,
       observed_at = datetime('now'), delivered = excluded.delivered`),
   undeliveredMessages: db.prepare('SELECT * FROM messages WHERE delivered = 0 ORDER BY date DESC'),
-  undeliveredAnnouncements: db.prepare('SELECT * FROM announcements WHERE delivered = 0 ORDER BY date DESC'),
+  undeliveredAnnouncements: db.prepare("SELECT * FROM announcements WHERE delivered = 0 AND NOT EXISTS (SELECT 1 FROM announcement_jobs WHERE source_id=announcements.id AND status='excluded') ORDER BY date DESC"),
   undeliveredGrades: db.prepare('SELECT * FROM grades WHERE delivered = 0 ORDER BY subject'),
 };
 

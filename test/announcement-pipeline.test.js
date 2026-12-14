@@ -1,0 +1,159 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const Database = require('better-sqlite3');
+const pipeline = require('../announcement-pipeline');
+const telegram = require('../telegram');
+const llm = require('../llm');
+const env = { ANNOUNCEMENT_MODE: 'llm', STUDENT_GRADE: '2', SUMMARY_BACKEND: 'local' };
+const config = { token: '123:TEST_TOKEN', chatId: '456' };
+const source = { id: 'a', title: 'Komunikat', content: 'Szkoła nieczynna. Dotyczy wszystkich rodziców.', date: '2026-12-14', author: 'Dyrekcja', link: 'https://example.test/a' };
+function fixture(t) {
+  const db = new Database(':memory:'); t.after(() => db.close());
+  db.exec(`CREATE TABLE announcements(id TEXT PRIMARY KEY,title TEXT,content TEXT,date TEXT,author TEXT,link TEXT,delivered INTEGER DEFAULT 0);
+    CREATE TABLE messages(id TEXT PRIMARY KEY,subject TEXT,sender TEXT,date TEXT,body TEXT,delivered INTEGER DEFAULT 0);
+    CREATE TABLE grades(id TEXT PRIMARY KEY,subject TEXT,values_json TEXT,fingerprint TEXT,delivered INTEGER DEFAULT 0);`);
+  telegram.initialize(db); return db;
+}
+function insert(db, item = source) {
+  db.prepare('INSERT INTO announcements(id,title,content,date,author,link) VALUES (@id,@title,@content,@date,@author,@link)').run(item);
+  telegram.enqueue(db, { announcements: [item] }, { env });
+}
+function model({ decision = 'include', verify = true, onStage = () => {}, invented = false, item = source } = {}) {
+  return { run: async task => {
+    onStage(task);
+    const ids = task.input.cytaty?.filter(quote => quote.tekst.includes(item.content)).map(quote => quote.id) || [];
+    const result = task.stage === 'extract' ? { quote_ids: invented ? ['invented-id'] : task.input.cytaty.map(quote => quote.id) } :
+      task.stage === 'filter' ? { decision, audience_scope: decision === 'exclude' ? 'other_only' : 'all',
+        audience_quote_ids: ids, reason_pl: 'Reguła odbiorców', evidence_quote_ids: ids } :
+      task.stage === 'summarize' ? { title_ru: 'Школа закрыта', summary_ru: 'Школа закрыта. Это касается всех родителей.', evidence_quote_ids: ids } :
+      { decision_supported: verify, summary_supported: verify, issues_pl: verify ? [] : ['Niepotwierdzona informacja'] };
+    llm.validateSchema(task.schema, result); task.validate?.(result); return result;
+  } };
+}
+
+test('profile is variable, optional class is never assumed, and inconsistent class is rejected', () => {
+  assert.deepEqual(pipeline.context(env).profile, { rocznik: 2, oddzial: null });
+  assert.deepEqual(pipeline.context({ STUDENT_GRADE: '5', STUDENT_CLASS: '5C' }).profile, { rocznik: 5, oddzial: '5c' });
+  assert.notEqual(pipeline.context(env).recipe, pipeline.context({ STUDENT_GRADE: '5' }).recipe);
+  assert.throws(() => pipeline.context({ STUDENT_GRADE: '2', STUDENT_CLASS: '5c' }));
+  assert.throws(() => pipeline.context({}));
+});
+
+test('chunks cover all UTF-8 text without truncating or splitting characters', () => {
+  const text = 'Żółć 😀'.repeat(4000); const chunks = pipeline.splitBytes(text);
+  assert.equal(chunks.join(''), text); assert.ok(chunks.every(value => Buffer.byteLength(value) <= 6000));
+});
+
+test('stages preserve original source, aggregate all included announcements, and acknowledge only digest members', async t => {
+  const db = fixture(t); insert(db); insert(db, { ...source, id: 'b' });
+  const stages = [];
+  const result = await pipeline.prepare(db, { env, client: model({ onStage: task => stages.push(task.stage) }) });
+  assert.deepEqual(stages, ['extract','filter','summarize','verify','extract','filter','summarize','verify']);
+  assert.ok(result.digest); assert.equal(db.prepare('SELECT count(*) n FROM telegram_notifications').get().n, 1);
+  const notification = db.prepare('SELECT * FROM telegram_notifications').get();
+  assert.equal(notification.kind, 'announcement_digest'); assert.ok(notification.text.includes('1. Школа закрыта'));
+  assert.ok(notification.text.includes('2. Школа закрыта')); assert.ok(notification.text.includes(source.date));
+  assert.equal(db.prepare("SELECT content FROM announcements WHERE id='a'").get().content, source.content);
+  insert(db, { ...source, id: 'later' });
+  // Do not process the later source while confirming the already immutable digest.
+  await telegram.deliver(db, { config, env: { ANNOUNCEMENT_MODE: 'llm' }, sleep: async () => {}, request: async () => ({ message_id: 1 }) }).catch(() => {});
+  assert.equal(db.prepare("SELECT delivered FROM announcements WHERE id='a'").get().delivered, 1);
+  assert.equal(db.prepare("SELECT delivered FROM announcements WHERE id='b'").get().delivered, 1);
+  assert.equal(db.prepare("SELECT delivered FROM announcements WHERE id='later'").get().delivered, 0);
+});
+
+test('excluded sources are retained with evidence and produce no empty digest', async t => {
+  const db = fixture(t); const item = { ...source, content: 'Zajęcia klas 6A są odwołane.' }; insert(db, item);
+  const result = await pipeline.prepare(db, { env, client: model({ decision: 'exclude', item }) });
+  assert.equal(result.digest, null);
+  assert.equal(db.prepare('SELECT status FROM announcement_jobs').get().status, 'excluded');
+  assert.equal(db.prepare('SELECT count(*) n FROM announcements').get().n, 1);
+});
+
+test('uncertain or unsupported outputs are held for review, never sent or silently dropped', async t => {
+  for (const options of [{ decision: 'review' }, { verify: false }]) {
+    const db = fixture(t); insert(db);
+    const result = await pipeline.prepare(db, { env, client: model(options) });
+    assert.equal(result.review, 1); assert.equal(result.digest, null);
+    assert.equal(db.prepare('SELECT delivered FROM announcements').get().delivered, 0);
+  }
+});
+
+test('invented quotations fail closed and retain the original in a retryable job', async t => {
+  const db = fixture(t); insert(db);
+  const result = await pipeline.prepare(db, { env, client: model({ invented: true }) });
+  assert.equal(result.failures, 1);
+  assert.equal(db.prepare('SELECT status FROM announcement_jobs').get().status, 'error');
+  assert.equal(db.prepare('SELECT count(*) n FROM telegram_notifications').get().n, 0);
+});
+
+test('messages and grades are sent unchanged before LLM work and survive provider failure', async t => {
+  const db = fixture(t); insert(db);
+  const message = { id: 'm', subject: 'Temat', body: 'Oryginalna wiadomość.' };
+  const grade = { id: 'g', subject: 'Math', fingerprint: 'A', values: { grades: ['A'] } };
+  db.prepare('INSERT INTO messages(id,subject,body) VALUES (?,?,?)').run(message.id,message.subject,message.body);
+  db.prepare('INSERT INTO grades(id,subject,values_json,fingerprint) VALUES (?,?,?,?)').run(grade.id,grade.subject,JSON.stringify(grade.values),grade.fingerprint);
+  telegram.enqueue(db, { messages: [message], grades: [grade] }, { env });
+  const sent = [];
+  await assert.rejects(telegram.deliver(db, { config, env, sleep: async () => {},
+    request: async (method, payload) => { sent.push(payload.text); return { message_id: sent.length }; },
+    announcementClient: { run: async () => { assert.equal(sent.length, 2); throw new llm.LLMError('Offline'); } },
+  }), /could not be processed/);
+  assert.deepEqual(sent, [telegram.formatNotification('message', message), telegram.formatNotification('grade', grade)]);
+  assert.equal(db.prepare('SELECT delivered FROM messages').get().delivered, 1);
+  assert.equal(db.prepare('SELECT delivered FROM grades').get().delivered, 1);
+});
+
+test('fully unsent legacy announcements migrate; partially sent originals wait for review', async t => {
+  const db = fixture(t);
+  db.prepare('INSERT INTO announcements(id,title,content) VALUES (?,?,?)').run(source.id,source.title,source.content);
+  telegram.enqueue(db, { announcements: [source] }, { env: {} });
+  await pipeline.prepare(db, { env, client: model() });
+  assert.equal(db.prepare("SELECT count(*) n FROM telegram_notifications WHERE kind='announcement'").get().n, 0);
+  assert.equal(db.prepare("SELECT count(*) n FROM telegram_notifications WHERE kind='announcement_digest'").get().n, 1);
+  const partial = { ...source, id: 'partial' };
+  db.prepare('INSERT INTO announcements(id,title,content) VALUES (?,?,?)').run(partial.id,partial.title,partial.content);
+  telegram.enqueue(db, { announcements: [partial] }, { env: {} });
+  db.prepare("INSERT INTO telegram_parts(notification_id,part_index,chat_id,text,status) VALUES (?,0,?,'fragment','sent')").run('announcement:partial',config.chatId);
+  await pipeline.prepare(db, { env, client: model() });
+  assert.equal(db.prepare("SELECT count(*) n FROM announcement_jobs WHERE source_id='partial'").get().n, 0);
+  assert.ok(db.prepare("SELECT 1 FROM telegram_notifications WHERE id='announcement:partial'").get());
+});
+
+test('exclusion guard rejects assumed audiences, mere mentions, and target grades inside ranges', () => {
+  const decision = quote => ({ audience_scope: 'other_only', audience_quotes: [quote] });
+  const profile = { rocznik: 2, oddzial: null };
+  assert.equal(pipeline.exclusionHasScope(decision('Pływanie synchroniczne jest odwołane.'), profile), false);
+  assert.equal(pipeline.exclusionHasScope(decision('Uczniowi z klasy 7C zaginął plecak.'), profile), false);
+  assert.equal(pipeline.exclusionHasScope(decision('Na prośbę rodzica: uczniowi z klasy 7C zaginął plecak. Znalazcę prosimy o kontakt.'), profile), false);
+  assert.equal(pipeline.exclusionHasScope(decision('Zajęcia dla klas 1–3 są odwołane.'), profile), false);
+  assert.equal(pipeline.exclusionHasScope(decision('Zajęcia dla klas 6A i 6C są odwołane.'), profile), true);
+  assert.equal(pipeline.exclusionHasScope(decision('Ogłoszenie wyłącznie dla rodziców uczniów klasy 3. Zajęcia dodatkowe tej klasy 18 grudnia są odwołane.'), profile), true);
+  assert.equal(pipeline.exclusionHasScope(decision('Ogłoszenie dla klasy 2b.'), profile), false);
+  assert.equal(pipeline.exclusionHasScope(decision('Ogłoszenie dla klasy 2b.'), { rocznik: 2, oddzial: '2a' }), true);
+});
+
+test('a model cannot exclude an activity by inventing its recipient class', async t => {
+  const db = fixture(t); const item = { ...source, content: 'Pływanie synchroniczne jest odwołane.' }; insert(db,item);
+  const result = await pipeline.prepare(db, { env, client: model({ decision: 'exclude', item }) });
+  assert.equal(result.review, 1); assert.equal(result.digest, null);
+});
+
+test('digest resumes unsent parts and confirms sources only after the final part', async t => {
+  const db = fixture(t); insert(db);
+  await pipeline.prepare(db, { env, client: model() });
+  const notification = db.prepare('SELECT * FROM telegram_notifications').get();
+  db.prepare('UPDATE telegram_notifications SET text=? WHERE id=?').run('Длинное саммари. '.repeat(700), notification.id);
+  let calls = 0;
+  const options = { config, env, sleep: async () => {}, request: async () => {
+    calls++; if (calls === 2) throw new telegram.TelegramError('Rejected'); return { message_id: calls };
+  } };
+  await assert.rejects(telegram.deliver(db, options));
+  assert.equal(db.prepare('SELECT delivered FROM announcements').get().delivered, 0);
+  const total = db.prepare('SELECT count(*) n FROM telegram_parts').get().n;
+  let resumed = 0;
+  await telegram.deliver(db, { ...options, request: async () => ({ message_id: ++resumed }) });
+  assert.equal(resumed, total - 1);
+  assert.equal(db.prepare('SELECT delivered FROM announcements').get().delivered, 1);
+});

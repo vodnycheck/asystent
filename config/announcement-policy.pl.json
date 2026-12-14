@@ -1,0 +1,22 @@
+{
+  "version": "librus-policy-v2",
+  "opis": "Zasady wyboru ogłoszeń dla rodzica. Docelowy rocznik i ewentualny oddział pochodzą wyłącznie z profilu przekazanego w danych wejściowych.",
+  "uwzglednij": [
+    "Komunikaty do wszystkich rodziców lub całej szkoły.",
+    "Ogłoszenia dotyczące rocznika lub oddziału wskazanego w profilu.",
+    "Praktyczne informacje dotyczące odbiorcy: odwołane zajęcia, zmiany planu, opłaty, terminy i wydarzenia.",
+    "Informacje o zdrowiu i bezpieczeństwie dotyczące odbiorcy lub całej szkoły."
+  ],
+  "pomin": [
+    "Ogłoszenia wyraźnie ograniczone do innych roczników lub innych oddziałów.",
+    "Wyniki konkursów i olimpiad bez udziału docelowego rocznika lub oddziału.",
+    "Osiągnięcia sportowe, medale i mistrzostwa bez udziału docelowego rocznika lub oddziału."
+  ],
+  "pierwszenstwo": [
+    "Zakres ogólnoszkolny ma pierwszeństwo, nawet jeśli w tekście są wymienione również inne klasy.",
+    "Praktyczny temat sam w sobie nie wystarcza: jeśli komunikat dotyczy wyłącznie innej klasy, pomiń go.",
+    "Jeżeli profil nie określa litery oddziału, nie zakładaj żadnej litery; uwzględniaj cały wskazany rocznik.",
+    "Brak informacji o adresatach nie jest dowodem, że ogłoszenie jest nieistotne. Niejednoznaczność oznacz jako review i podaj przyczynę; nie odrzucaj jej po cichu.",
+    "Klasa osoby wspomnianej w treści nie jest automatycznie klasą odbiorców. Nazwa zajęć nie określa klasy. W komunikacie złożonym sprawdź osobno zakres każdej części; nie wykluczaj całości na podstawie tylko jednej części."
+  ]
+}

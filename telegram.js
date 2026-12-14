@@ -1,6 +1,7 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const announcements = require('./announcement-pipeline');
 
 function initialize(db) {
   db.pragma('busy_timeout = 5000');
@@ -21,6 +22,7 @@ function initialize(db) {
       id INTEGER PRIMARY KEY CHECK(id=1), owner TEXT NOT NULL, expires_at INTEGER NOT NULL
     );
   `);
+  announcements.initialize(db);
 }
 
 function formatNotification(kind, item) {
@@ -55,11 +57,15 @@ function splitText(text) {
   return chunks.map((chunk, index) => chunks.length > 1 ? `Часть ${index + 1}/${chunks.length}\n${chunk}` : chunk);
 }
 
-function enqueue(db, changes, { backfill = false } = {}) {
+function enqueue(db, changes, { backfill = false, env = process.env } = {}) {
   const insert = db.prepare('INSERT OR IGNORE INTO telegram_notifications (id,kind,source_id,fingerprint,text) VALUES (?,?,?,?,?)');
   let added = 0;
   for (const [kind, items] of [['message', changes.messages], ['announcement', changes.announcements], ['grade', changes.grades]]) {
     for (const item of items || []) {
+      if (kind === 'announcement' && announcements.mode(env) !== 'raw') {
+        added += announcements.queue(db, item);
+        continue;
+      }
       // Do not notify with a partial list-only record; later scrapes backfill it.
       if (kind === 'message' && !item.body) continue;
       const fingerprint = item.fingerprint || '';
@@ -132,7 +138,9 @@ function createClient(token, fetchImpl = globalThis.fetch) {
 
 function acknowledge(db, notification) {
   db.prepare("UPDATE telegram_notifications SET delivered_at=datetime('now') WHERE id=?").run(notification.id);
-  if (notification.kind === 'grade') {
+  if (notification.kind === 'announcement_digest') {
+    announcements.markDelivered(db, notification.id);
+  } else if (notification.kind === 'grade') {
     db.prepare(`UPDATE grades SET delivered=1 WHERE id=? AND fingerprint=? AND NOT EXISTS (
       SELECT 1 FROM telegram_notifications WHERE kind='grade' AND source_id=? AND delivered_at IS NULL
     )`).run(notification.source_id, notification.fingerprint, notification.source_id);
@@ -142,8 +150,13 @@ function acknowledge(db, notification) {
   }
 }
 
-async function deliver(db, { config = configFromEnv(), request, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), log = () => {} } = {}) {
+async function deliver(db, { config = configFromEnv(), request, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), log = () => {}, env = process.env, announcementClient } = {}) {
   if (!config) return { enabled: false, sent: 0 };
+  let processing = { failures: 0, review: 0 };
+  let processingError;
+  let announcementMode;
+  try { announcementMode = announcements.mode(env); }
+  catch { processingError = new Error('Invalid announcement mode; direct notifications are still delivered'); }
   const api = request || createClient(config.token);
   const owner = crypto.randomUUID();
   const acquire = db.prepare(`INSERT INTO telegram_delivery_lock (id,owner,expires_at) VALUES (1,?,?)
@@ -151,62 +164,84 @@ async function deliver(db, { config = configFromEnv(), request, sleep = ms => ne
   if (!acquire.run(owner, Date.now() + 120000, Date.now()).changes) throw new Error('Another Telegram sender is active');
   let sent = 0;
   let blocked = 0;
+  const heartbeat = setInterval(() => {
+    db.prepare('UPDATE telegram_delivery_lock SET expires_at=? WHERE id=1 AND owner=?').run(Date.now() + 120000, owner);
+  }, 20000);
+  heartbeat.unref();
   try {
     // A previous process may have crashed after Telegram accepted its request.
     db.prepare("UPDATE telegram_parts SET status='uncertain',last_error='Sender stopped before acknowledgement' WHERE status='sending'").run();
-    const notifications = db.prepare('SELECT * FROM telegram_notifications WHERE delivered_at IS NULL ORDER BY rowid').all();
-    for (const notification of notifications) {
-      db.transaction(() => {
-        const parts = splitText(notification.text);
-        const insert = db.prepare('INSERT OR IGNORE INTO telegram_parts (notification_id,part_index,chat_id,text) VALUES (?,?,?,?)');
-        parts.forEach((text, index) => insert.run(notification.id, index, String(config.chatId), text));
-      })();
-      const parts = db.prepare('SELECT * FROM telegram_parts WHERE notification_id=? ORDER BY part_index').all(notification.id);
-      if (parts.some(part => part.chat_id !== String(config.chatId))) throw new Error('Pending notifications belong to another Telegram chat; review before changing the destination');
-      if (parts.some(part => part.status === 'uncertain')) {
-        blocked++;
-        log(`Telegram delivery needs review: ${notification.id}`);
-        continue;
+    // Send direct notifications before any model request, including slow failures.
+    for (const phase of [0, 1]) {
+      if (phase === 1 && !processingError) {
+        try { processing = await announcements.prepare(db, { env, client: announcementClient, log }); }
+        catch { processingError = new Error('Announcement pipeline configuration failed; direct notifications were delivered'); }
       }
-      for (const part of parts) {
-        if (part.status === 'sent') continue;
-        if (part.retry_at > Date.now()) throw new Error('Telegram rate limit is still active; queued records are preserved');
-        for (let attempt = 0; attempt < 3; attempt++) {
-          if (!db.prepare('UPDATE telegram_delivery_lock SET expires_at=? WHERE id=1 AND owner=?').run(Date.now() + 120000, owner).changes) {
-            throw new Error('Telegram sender lock was lost');
-          }
-          db.prepare("UPDATE telegram_parts SET status='sending',last_error=NULL WHERE notification_id=? AND part_index=?").run(notification.id, part.part_index);
-          let result;
-          try {
-            result = await api('sendMessage', { chat_id: config.chatId, text: part.text, link_preview_options: { is_disabled: true } });
-          } catch (error) {
-            const uncertain = error.uncertain !== false && !error.rateLimited;
-            db.prepare('UPDATE telegram_parts SET status=?,retry_at=?,last_error=? WHERE notification_id=? AND part_index=?').run(
-              uncertain ? 'uncertain' : 'pending', error.rateLimited ? Date.now() + error.retryAfter * 1000 : 0,
-              uncertain ? 'Delivery outcome unknown; manual review required' : 'Telegram explicitly rejected request', notification.id, part.part_index
-            );
-            if (error.rateLimited && error.retryAfter <= 60 && attempt < 2) {
-              await sleep(error.retryAfter * 1000);
-              continue;
-            }
-            throw new Error(uncertain ? `Telegram delivery outcome unknown for ${notification.id}; review before retrying` : 'Telegram rejected delivery; queued records are preserved');
-          }
-          // Persist each confirmed part immediately. A restart resumes unsent parts.
-          db.prepare("UPDATE telegram_parts SET status='sent',telegram_message_id=?,retry_at=0 WHERE notification_id=? AND part_index=?").run(result.message_id, notification.id, part.part_index);
-          sent++;
-          await sleep(1100);
-          break;
+      const notifications = db.prepare(`SELECT * FROM telegram_notifications WHERE delivered_at IS NULL
+        AND kind ${phase === 0 ? 'IN' : 'NOT IN'} ('message','grade') ORDER BY rowid`).all();
+      for (const notification of notifications) {
+        if ((notification.kind === 'announcement' && announcementMode !== 'raw') ||
+            (notification.kind === 'announcement_digest' && announcementMode !== 'llm')) {
+          log(`Legacy announcement held for review: ${notification.id}`);
+          if (announcementMode === 'llm' && notification.kind === 'announcement') blocked++;
+          continue;
         }
+        db.transaction(() => {
+          const parts = splitText(notification.text);
+          const insert = db.prepare('INSERT OR IGNORE INTO telegram_parts (notification_id,part_index,chat_id,text) VALUES (?,?,?,?)');
+          parts.forEach((text, index) => insert.run(notification.id, index, String(config.chatId), text));
+        })();
+        const parts = db.prepare('SELECT * FROM telegram_parts WHERE notification_id=? ORDER BY part_index').all(notification.id);
+        if (parts.some(part => part.chat_id !== String(config.chatId))) throw new Error('Pending notifications belong to another Telegram chat; review before changing the destination');
+        if (parts.some(part => part.status === 'uncertain')) {
+          blocked++;
+          log(`Telegram delivery needs review: ${notification.id}`);
+          continue;
+        }
+        for (const part of parts) {
+          if (part.status === 'sent') continue;
+          if (part.retry_at > Date.now()) throw new Error('Telegram rate limit is still active; queued records are preserved');
+          for (let attempt = 0; attempt < 3; attempt++) {
+            if (!db.prepare('UPDATE telegram_delivery_lock SET expires_at=? WHERE id=1 AND owner=?').run(Date.now() + 120000, owner).changes) {
+              throw new Error('Telegram sender lock was lost');
+            }
+            db.prepare("UPDATE telegram_parts SET status='sending',last_error=NULL WHERE notification_id=? AND part_index=?").run(notification.id, part.part_index);
+            let result;
+            try {
+              result = await api('sendMessage', { chat_id: config.chatId, text: part.text, link_preview_options: { is_disabled: true } });
+            } catch (error) {
+              const uncertain = error.uncertain !== false && !error.rateLimited;
+              db.prepare('UPDATE telegram_parts SET status=?,retry_at=?,last_error=? WHERE notification_id=? AND part_index=?').run(
+                uncertain ? 'uncertain' : 'pending', error.rateLimited ? Date.now() + error.retryAfter * 1000 : 0,
+                uncertain ? 'Delivery outcome unknown; manual review required' : 'Telegram explicitly rejected request', notification.id, part.part_index
+              );
+              if (error.rateLimited && error.retryAfter <= 60 && attempt < 2) {
+                await sleep(error.retryAfter * 1000);
+                continue;
+              }
+              throw new Error(uncertain ? `Telegram delivery outcome unknown for ${notification.id}; review before retrying` : 'Telegram rejected delivery; queued records are preserved');
+            }
+            // Persist each confirmed part immediately. A restart resumes unsent parts.
+            db.prepare("UPDATE telegram_parts SET status='sent',telegram_message_id=?,retry_at=0 WHERE notification_id=? AND part_index=?").run(result.message_id, notification.id, part.part_index);
+            sent++;
+            await sleep(1100);
+            break;
+          }
+        }
+        db.transaction(() => {
+          const remaining = db.prepare("SELECT count(*) n FROM telegram_parts WHERE notification_id=? AND status!='sent'").get(notification.id).n;
+          if (!remaining) acknowledge(db, notification);
+        })();
       }
-      db.transaction(() => {
-        const remaining = db.prepare("SELECT count(*) n FROM telegram_parts WHERE notification_id=? AND status!='sent'").get(notification.id).n;
-        if (!remaining) acknowledge(db, notification);
-      })();
     }
     if (blocked) throw new Error(`${blocked} Telegram notifications need delivery review; they were not resent`);
     log(`Telegram sent ${sent} message parts`);
+    if (processingError) throw processingError;
+    if (processing.failures) throw new Error(`${processing.failures} announcements could not be processed; sources and direct deliveries were preserved`);
+    if (processing.review) log(`${processing.review} announcements need policy review; they were not discarded`);
     return { enabled: true, sent };
   } finally {
+    clearInterval(heartbeat);
     db.prepare('DELETE FROM telegram_delivery_lock WHERE id=1 AND owner=?').run(owner);
   }
 }
