@@ -21,13 +21,60 @@
 - [x] Add local queue preview, recipient verification, and setup documentation.
 - [x] Configure the real bot token and recipient, verify live delivery, and confirm a second delivery run sends nothing again.
 
-## Later milestone: LLM processing
+## LLM announcement processing
 
-- [ ] Add optional LLM processing for announcements, private messages, and grade changes.
-- [ ] Preserve the original scraped records and store generated summaries or classifications separately.
-- [ ] Make processing opt-in and configurable, since school messages and grades are sensitive data.
-- [ ] Define concise outputs such as summaries, urgency, dates, and follow-up actions before sending anything to Telegram.
-- [ ] Keep the monitor useful when the LLM provider is unavailable; retries must not lose source records or duplicate alerts.
+- [x] Add local Ollama and OpenRouter routing using the settings contract from `yt-transcript`, including explicit local-only mode and bounded cloud fallback.
+- [x] Filter announcements and combine verified Russian summaries into one digest. Private messages and grades bypass LLM processing and retain their existing formats.
+- [x] Preserve original records; store immutable queued sources, classifications, summaries, evidence, caches and request usage separately.
+- [x] Make processing and cloud routing configurable, with conservative paid-request reservations and no automatic replay of failed paid attempts.
+- [x] Separate Polish extraction, filtering, Russian-summary and verification instructions. Treat source content as untrusted data and validate exact quotations.
+- [x] Use cloud verification for configured auto mode, allow one source-based correction with a second check, and preserve explicit local-only mode.
+- [x] Move the target grade into `STUDENT_GRADE`, with optional `STUDENT_CLASS`; do not assume a class letter or keep historical grade values in active rules.
+- [x] Deliver messages and grade changes before inference, retain failed/uncertain announcements, and checkpoint digest delivery by member and Telegram part.
+- [ ] Complete parent review of the Polish policy, prompt wording and treatment of ambiguous notices; see [policy review](POLICY_REVIEW.md).
+- [ ] Observe a scheduled real-world LLM digest and review factual accuracy against the source.
+
+### Recovered OpenClaw relevance policy
+
+Recovered on 2026-12-14 from the original Windows installation. The detailed rules are in `.openclaw/workspace/skills/librus-watcher/SKILL.md`; the data flow is corroborated by `workspace/memory/projects/librus-watcher/README.md`. The active `LibrusWatcher-DailyCheck` prompt in `.openclaw/cron/jobs.json` confirms verbatim private-message forwarding and Russian summaries relevant to the student and parents. Its historical grade setting has been superseded by the parent's current profile in ignored configuration. The implemented version is [the Polish policy](../config/announcement-policy.pl.json).
+
+**Private messages**
+
+- Forward every new private message directly from the stored source fields, without LLM processing, summarization, rewriting, or translation.
+- Preserve sender, date, subject, full body, and link. The original field labels are `Wiadomość od`, `Data`, `Temat`, and `Link`.
+- The original format groups messages into one Telegram message. Adapt this to Telegram size limits through the existing delivery queue without losing or altering source text.
+
+**Announcements: include**
+
+- Announcements addressed to all parents or the whole school.
+- Announcements explicitly addressing the configured `STUDENT_GRADE` or `STUDENT_CLASS`.
+- Practical information: cancelled classes, schedule changes, payments, and events.
+- Health and safety announcements.
+
+**Announcements: exclude**
+
+- Announcements addressed exclusively to other grades or classes.
+- Contest or olympiad results without participation of the configured grade/class.
+- Sports achievements, medals, or championships without participation of the configured grade/class.
+
+**Announcement digest**
+
+- Compose one digest in Russian. For each included announcement, provide its title, publication date, author, link and a short factual Russian summary.
+- Preserve the original announcement separately; filtering controls notifications rather than collection or retention.
+
+**Implementation and confirmation tasks**
+
+- [x] Recover the detailed policy and compare it with the original project notes and scheduled-job prompt.
+- [x] Apply the parent's current target grade through ignored local configuration; leave the class letter unset unless supplied explicitly.
+- [ ] Confirm the proposed precedence: whole-school scope overrides other-class mentions, while practical notices explicitly limited to unrelated classes are excluded. Ambiguity is retained for review.
+- [x] Restore filtering and Russian digest generation using a versioned configurable policy; keep private messages independent.
+- [x] Retain the existing grade-change format without LLM processing.
+- [x] Store the decision, Polish reason, policy recipe and generated summary separately from source records.
+- [ ] Review live model decisions against relevant and irrelevant examples, including whole-school closures, target-grade events, unrelated-class notices and competition results.
+- [x] Retain the current silent behavior when there are no updates.
+- [x] Keep per-record delivery acknowledgements; composing or processing a digest does not mark its sources delivered.
+
+The older scheduled-job backup requested Russian translation of private messages, but the detailed skill and active job both explicitly require verbatim forwarding. The recovered plan follows those matching instructions. No original credentials, destination identifiers, or student records are copied into this document.
 
 ## Operational follow-up
 
@@ -44,3 +91,8 @@
 - Twelve synthetic Telegram tests cover per-record acknowledgements, partial sends, rate limits, ambiguous outcomes and manual confirmation, grade snapshot history, disabled delivery, missing message bodies, Unicode splitting, sanitized API errors, and sender locking. No real Telegram messages were sent during these tests.
 - A live Librus collection with Telegram disabled successfully saved a new announcement and queued it for later delivery.
 - Live Telegram verification on 2026-12-14 delivered seven queued notifications (one private message and six announcements). The immediate second delivery run sent zero messages and the queue was empty.
+- LLM implementation on 2026-12-14 passes 38 offline tests with synthetic sources and mocked APIs, including full source coverage, independent verification, one correction, provider fallback bounds, paid reservations, direct-message/grade isolation and digest delivery recovery.
+- Live checks reached local `qwen3:8b`, OpenRouter `google/gemini-3.8-flash` and the configured `anthropic/claude-sonnet-5.5` fallback. Four synthetic cases exercised whole-school inclusion, unrelated-class exclusion, target-grade inclusion and unknown-audience review. The hybrid check caught and corrected a local-model attendance obligation absent from the source. These examples do not establish general model accuracy; explicit local-only verification missed that factual error before the stronger verifier was introduced.
+- OpenRouter rejected an early fallback smoke request because `temperature` was unsupported with strict provider parameter requirements. Removing that parameter made the same configured fallback usable. Successful cloud requests in the synthetic verification database reported about USD 0.031; one failed request had unknown billing. Reservations and reported charges remain distinct.
+- The pre-LLM database was backed up. SQLite integrity checking succeeded and all original source-table values remained unchanged after preview processing. No historical announcements were resent during LLM verification.
+- A private preview of three recent saved announcements held all three for audience review, including a mixed cancellation notice whose unsupported whole-notice exclusion was rejected by the cloud verifier. The immediate repeat used cached stages only. Preview results are local and do not enqueue or deliver historical records.

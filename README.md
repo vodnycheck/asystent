@@ -1,6 +1,6 @@
 # LibrusWatcher
 
-LibrusWatcher signs in to Librus Synergia, collects grades, private messages, and school announcements, and stores them locally in SQLite. The first successful run creates a baseline. Later runs compare the site with that baseline and send updates through a Telegram bot when configured. The bot only sends notifications; it does not respond to messages or use an LLM.
+LibrusWatcher signs in to Librus Synergia, collects grades, private messages, and school announcements, and stores them locally in SQLite. The first successful run creates a baseline. Later runs compare the site with that baseline and send updates through an outgoing-only Telegram bot. Private messages and grades bypass LLM processing. Announcements can use local Ollama or OpenRouter for relevance filtering and one Russian digest.
 
 ## Requirements
 
@@ -15,6 +15,7 @@ LibrusWatcher signs in to Librus Synergia, collects grades, private messages, an
 2. Keep the credentials file private. The runner sets a restrictive `umask`; do not commit `.env`, `.env.school`, databases, logs, screenshots, or school data.
 3. Install dependencies with `npm ci`.
 4. Run `bash run.sh --force` to perform the initial baseline now, including on a weekend. Regular `bash run.sh` skips weekends.
+5. Before later runs, configure the LLM providers and student profile described below. The example uses filtered digests; select `ANNOUNCEMENT_MODE=raw` to use original announcement text instead.
 
 The runner prefers `.env.school` when both credential files exist, then falls back to `.env`. The first run stores the current data without emitting it as new. Subsequent runs queue new records and grade changes, attempt Telegram delivery, and print any remaining undelivered source records as JSON. If nothing remains, stdout is `No new items`. The local database is `librus.db`; operational logs go to `run.log`.
 
@@ -27,7 +28,7 @@ The runner prefers `.env.school` when both credential files exist, then falls ba
 5. Run `bash telegram.sh verify` to check the bot and destination without sending school data.
 6. Run `bash telegram.sh preview` to review the local pending notifications, then `bash telegram.sh deliver` to send that queue. Scheduled collection uses the same sender automatically.
 
-Notifications have Russian headings and preserve the original Librus text. Each new private message or announcement becomes a separate notification; a changed subject produces a notification showing its current grade snapshot. Long texts are split into messages within Telegram's size limit. No relevance filter is currently applied. With no updates, the bot stays silent.
+Private messages retain their original sender, date, subject and full text. Grade changes retain the existing subject snapshot format. With `ANNOUNCEMENT_MODE=llm`, announcements are filtered and combined into one Russian digest, retaining each announcement's publication date, author and source link. Long notifications are split within Telegram's size limit. With no updates or no relevant announcements, the bot stays silent.
 
 Existing baseline records are not sent. Records already marked undelivered before Telegram was configured are included in the first delivery. Set `TELEGRAM_ENABLED=false` to pause sending while continuing local collection and queuing. Restore `true` to resume. To check counts without printing private content, run `bash telegram.sh status`.
 
@@ -40,6 +41,25 @@ Telegram rate limits honor `retry_after`, with at most three attempts per part i
 If the uncertain parts were actually received, use `bash telegram.sh confirm-received <notification-id>` to record that confirmation locally without resending them. `bash telegram.sh preview` shows pending notification IDs and their text.
 
 The bot token is used only for HTTPS requests to the official Telegram API. API errors are sanitized so request URLs containing the token do not enter logs. Review the [Telegram Bot API](https://core.telegram.org/bots/api#sendmessage) for message limits and response handling.
+
+## Announcement processing
+
+Set `STUDENT_GRADE` in the ignored environment file to the student's current grade. `STUDENT_CLASS` is optional: leave it empty to include the whole configured grade, or supply a full designation matching that grade. The policy and prompts never assume a grade or class letter. Update the profile when the school year changes.
+
+`ANNOUNCEMENT_MODE` selects `raw` (default when absent), `llm` (included in the example configuration), or `paused` (store announcements without sending them). The four main stages use Polish instructions: select original source fragments by ID, decide relevance, summarize each included item in Russian, then check the decision and summary against the complete original. An unsupported summary gets at most one correction and a new check. The program combines verified summaries into one digest without an additional model rewrite. See [LLM operations](docs/LLM.md) and [policy review](docs/POLICY_REVIEW.md).
+
+Routing follows the same settings as `yt-transcript`: `SUMMARY_BACKEND=auto|local|cloud`, Ollama for small requests, and OpenRouter primary/fallback for larger requests or eligible local failures. The additional `ANNOUNCEMENT_VERIFY_BACKEND=cloud` setting in the example independently checks results through OpenRouter even when the earlier stages ran locally. Explicit `local` never calls OpenRouter, including verification. With the provided auto/cloud settings, every announcement reaching verification sends its original text and grade/class profile to OpenRouter. Private messages, grades, Librus credentials and Telegram credentials are never included in model prompts. See `.env.school.example` for model names, cost limits and units.
+
+```sh
+bash llm.sh status
+bash llm.sh preview --limit 3 --backend local
+bash llm.sh preview --limit 3 --backend cloud
+bash llm.sh process
+bash telegram.sh preview
+bash telegram.sh deliver
+```
+
+`preview` uses saved announcements, caches model stages, and writes a private report to ignored `reviews/announcement-preview.json`; it neither queues nor sends notifications. `process` handles only undelivered jobs and queues a digest. Normal scheduled collection performs processing and delivery automatically. Review policy changes before adopting them; historical announcements already delivered are never resent automatically.
 
 ## Scheduled runs
 
@@ -83,4 +103,4 @@ The database contains message and announcement records plus the most recent grad
 
 See [the project plan](docs/PLAN.md) for milestones, including Telegram delivery and LLM processing. Current browser selectors and login behavior can change when Librus updates its portal; verify each data section during a real run and fail visibly if the page layout changes.
 
-Run the notification tests with `npm test`. They use synthetic records in an in-memory database and never contact Telegram or Librus.
+Run the notification and LLM tests with `npm test`. They use synthetic records in an in-memory database and mocked providers; they never contact Telegram, Librus, Ollama or OpenRouter.
