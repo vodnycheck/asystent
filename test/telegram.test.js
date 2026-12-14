@@ -29,14 +29,17 @@ test('confirmed delivery marks only the delivered source, and reruns do not rese
   const db = fixture(t);
   addMessage(db);
   db.prepare('INSERT INTO messages (id,delivered) VALUES (?,1)').run('baseline');
+  db.prepare('INSERT INTO announcements (id,title,content) VALUES (?,?,?)').run('a1', 'School announcement', 'Announcement content');
+  telegram.backfill(db);
   let requests = 0;
   const request = async () => ({ message_id: ++requests });
   await telegram.deliver(db, { config, request, sleep: noSleep });
   telegram.backfill(db);
   await telegram.deliver(db, { config, request, sleep: noSleep });
-  assert.equal(requests, 1);
+  assert.equal(requests, 2);
   assert.equal(db.prepare("SELECT delivered FROM messages WHERE id='m1'").get().delivered, 1);
-  assert.equal(db.prepare('SELECT count(*) n FROM telegram_notifications').get().n, 1);
+  assert.equal(db.prepare("SELECT delivered FROM announcements WHERE id='a1'").get().delivered, 1);
+  assert.equal(db.prepare('SELECT count(*) n FROM telegram_notifications').get().n, 2);
 });
 
 test('long notifications resume at the first unsent part after explicit rejection', async t => {

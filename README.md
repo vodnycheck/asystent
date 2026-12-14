@@ -1,6 +1,6 @@
 # LibrusWatcher
 
-LibrusWatcher signs in to Librus Synergia, collects grades, private messages, and school announcements, and stores them locally in SQLite. The first successful run creates a baseline. Later runs compare the site with that baseline and print only newly discovered messages and announcements or changed grade snapshots as JSON. Telegram delivery and LLM processing are planned separately; neither is enabled yet.
+LibrusWatcher signs in to Librus Synergia, collects grades, private messages, and school announcements, and stores them locally in SQLite. The first successful run creates a baseline. Later runs compare the site with that baseline and send updates through a Telegram bot when configured. The bot only sends notifications; it does not respond to messages or use an LLM.
 
 ## Requirements
 
@@ -16,7 +16,30 @@ LibrusWatcher signs in to Librus Synergia, collects grades, private messages, an
 3. Install dependencies with `npm ci`.
 4. Run `bash run.sh --force` to perform the initial baseline now, including on a weekend. Regular `bash run.sh` skips weekends.
 
-The runner prefers `.env.school` when both credential files exist, then falls back to `.env`. The first run stores the current data without emitting it as new. Subsequent runs write a JSON object with undelivered changes to standard output. The local database is `librus.db`; operational logs go to `run.log`.
+The runner prefers `.env.school` when both credential files exist, then falls back to `.env`. The first run stores the current data without emitting it as new. Subsequent runs queue new records and grade changes, attempt Telegram delivery, and print any remaining undelivered source records as JSON. If nothing remains, stdout is `No new items`. The local database is `librus.db`; operational logs go to `run.log`.
+
+## Telegram notifications
+
+1. Create a dedicated bot using `/newbot` in [@BotFather](https://t.me/BotFather), or use an existing bot intended for this project.
+2. Put its token in the ignored environment file as `TELEGRAM_BOT_TOKEN=...`. Never paste the real token into an issue, commit, command argument, or shared log.
+3. Open your bot in Telegram and send `/start`. The application does not implement a `/start` response; this step lets the bot send you notifications.
+4. Run `bash telegram.sh discover-chat` to list private chats that have contacted the bot. Identify your own chat and put its numeric ID in the environment file as `TELEGRAM_CHAT_ID=...`. This command does not change webhooks, consume updates with an offset, or automatically choose a recipient.
+5. Run `bash telegram.sh verify` to check the bot and destination without sending school data.
+6. Run `bash telegram.sh preview` to review the local pending notifications, then `bash telegram.sh deliver` to send that queue. Scheduled collection uses the same sender automatically.
+
+Notifications have Russian headings and preserve the original Librus text. Each new private message or announcement becomes a separate notification; a changed subject produces a notification showing its current grade snapshot. Long texts are split into messages within Telegram's size limit. No relevance filter is currently applied. With no updates, the bot stays silent.
+
+Existing baseline records are not sent. Records already marked undelivered before Telegram was configured are included in the first delivery. Set `TELEGRAM_ENABLED=false` to pause sending while continuing local collection and queuing. Restore `true` to resume. To check counts without printing private content, run `bash telegram.sh status`.
+
+### Delivery reliability
+
+New source records and notification events are stored in the same SQLite transaction. Grade notifications keep immutable snapshots, even if a newer grade change arrives before the earlier one is sent. Each confirmed Telegram message part is checkpointed immediately; completed notifications are marked delivered individually. Already confirmed parts are not resent after a restart. Separate sender processes are protected by a renewable database lease, and the shell runners share a collection/delivery lock.
+
+Telegram rate limits honor `retry_after`, with at most three attempts per part in one run and no waits longer than 60 seconds inside an attempt. Explicitly rejected requests remain pending for a later run. A network timeout, unreadable response, server error, or crash after sending can leave the outcome unknown. Telegram `sendMessage` has no application idempotency key, so these parts are marked `uncertain` rather than automatically resent. The source remains undelivered and the run fails visibly for review. After checking Telegram and confirming that a notification was not received, use `bash telegram.sh retry-uncertain <notification-id>`, then `bash telegram.sh deliver`. Retrying an uncertain message that was already received can cause a duplicate.
+
+If the uncertain parts were actually received, use `bash telegram.sh confirm-received <notification-id>` to record that confirmation locally without resending them. `bash telegram.sh preview` shows pending notification IDs and their text.
+
+The bot token is used only for HTTPS requests to the official Telegram API. API errors are sanitized so request URLs containing the token do not enter logs. Review the [Telegram Bot API](https://core.telegram.org/bots/api#sendmessage) for message limits and response handling.
 
 ## Scheduled runs
 
@@ -32,7 +55,7 @@ The installer renders the unit files from `systemd/`, verifies them, and enables
 
 The service inhibits sleep and lid-triggered suspension while it runs, waits up to 90 seconds for NetworkManager after wake, and makes up to three attempts within 30 minutes on failure. After it exits, normal desktop sleep policy applies; the timer does not force the laptop back to sleep. A catch-up run can occur on a weekend if a weekday run was missed.
 
-The existing `cron.sh` wrapper sets the working directory and Node.js path, prevents overlapping runs with `flock`, and limits each collection attempt to 15 minutes. It writes output to the ignored local `cron.log`; scraper diagnostics remain in `run.log`. Changes remain undelivered in SQLite until delivery is implemented. Keep both logs private because output can contain school data.
+The existing `cron.sh` wrapper sets the working directory and Node.js path, prevents overlapping runs with `flock`, and limits each collection attempt, including delivery, to 15 minutes. It writes output to the ignored local `cron.log`; scraper and delivery diagnostics remain in `run.log`. Changes remain queued until delivery is confirmed. Keep both logs private because output can contain school data.
 
 Inspect the schedule and last service result:
 
@@ -59,3 +82,5 @@ The database contains message and announcement records plus the most recent grad
 ## Development status
 
 See [the project plan](docs/PLAN.md) for milestones, including Telegram delivery and LLM processing. Current browser selectors and login behavior can change when Librus updates its portal; verify each data section during a real run and fail visibly if the page layout changes.
+
+Run the notification tests with `npm test`. They use synthetic records in an in-memory database and never contact Telegram or Librus.

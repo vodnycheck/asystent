@@ -9,16 +9,17 @@
 - [x] Confirm that message records contain the full message text.
 - [ ] Verify pagination for sections when there is more than one page of records.
 - [x] Exercise a second run and confirm that unchanged data produces no new items.
-- [ ] Simulate a new message, announcement, and grade change and confirm each is detected exactly once.
+- [x] Simulate message and announcement delivery plus successive grade changes; verify confirmed parts are not resent and source records are acknowledged individually.
 - [x] Add clear health checks for missing or changed page structures so an empty scrape cannot silently become a successful baseline.
 
-## Next milestone: Telegram delivery
+## Telegram delivery
 
-- [ ] Add a Telegram bot integration after the local change feed is stable.
-- [ ] Read the bot token and destination chat ID from local secrets; never commit them.
-- [ ] Send only undelivered changes, with bounded retries and duplicate-safe delivery tracking.
-- [ ] Format separate alerts for new messages, announcements, and grade changes.
-- [ ] Add a safe test mode and document how to configure the destination chat.
+- [x] Add an outgoing-only Telegram bot integration to the local change feed.
+- [x] Read the bot token and destination chat ID from local secrets; never commit them.
+- [x] Send only undelivered changes, checkpoint confirmed message parts, honor rate limits, and hold ambiguous sends for review instead of blindly resending.
+- [x] Format separate alerts for new messages, announcements, and grade changes.
+- [x] Add local queue preview, recipient verification, and setup documentation.
+- [ ] Configure the real bot token and recipient, verify live delivery, and confirm a second delivery run sends nothing again.
 
 ## Later milestone: LLM processing
 
@@ -39,4 +40,6 @@
 
 - A clean baseline run saved 10 private messages with full text, 155 announcements with content, and 14 grade snapshots in an isolated local database.
 - A second run against the same snapshot found no changes and produced no undelivered items.
-- The repository excludes credentials, the local database, and run logs. The actual change-detection path still needs a controlled change test.
+- The repository excludes credentials, the local database, and run logs.
+- Twelve synthetic Telegram tests cover per-record acknowledgements, partial sends, rate limits, ambiguous outcomes and manual confirmation, grade snapshot history, disabled delivery, missing message bodies, Unicode splitting, sanitized API errors, and sender locking. No real Telegram messages were sent during these tests.
+- A live Librus collection with Telegram disabled successfully saved a new announcement and queued it for later delivery.
