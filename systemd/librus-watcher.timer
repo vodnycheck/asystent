@@ -1,0 +1,12 @@
+[Unit]
+Description=Wake for Librus checks on weekdays at 15:40 Warsaw time
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 15:40:00 Europe/Warsaw
+AccuracySec=1s
+Persistent=true
+WakeSystem=true
+Unit=librus-watcher.service
+
+[Install]
+WantedBy=timers.target

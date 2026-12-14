@@ -22,7 +22,12 @@ if ! flock -n 9; then
 fi
 
 printf '[LibrusWatcher] %s Scheduled run started\n' "$(date --iso-8601=seconds)"
-if timeout --kill-after=30s 15m bash "$BASE_DIR/run.sh"; then
+# Network connections can take a moment to return after waking the laptop.
+if command -v nm-online >/dev/null 2>&1 && ! nm-online --quiet --timeout=90; then
+  printf '[LibrusWatcher] %s Network is not ready\n' "$(date --iso-8601=seconds)"
+  exit 1
+fi
+if timeout --kill-after=30s 15m bash "$BASE_DIR/run.sh" "$@"; then
   printf '[LibrusWatcher] %s Scheduled run completed\n' "$(date --iso-8601=seconds)"
 else
   status=$?

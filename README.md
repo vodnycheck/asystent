@@ -20,17 +20,28 @@ The runner prefers `.env.school` when both credential files exist, then falls ba
 
 ## Scheduled runs
 
-The workstation runs `cron.sh` through the user's crontab every Monday through Friday at **15:40 Europe/Warsaw**. The system timezone must remain Europe/Warsaw; cron follows that timezone, including daylight saving time.
+The system timer runs every Monday through Friday at **15:40 Europe/Warsaw**, including daylight saving time. `WakeSystem=true` requests that the laptop wake from suspend, and `Persistent=true` catches up after the computer was powered off. Wake-up support depends on the laptop firmware and hardware; a fully powered-off computer is checked after the system starts again.
 
-The installed cron entry uses an absolute path to this checkout:
+Install the timer as an administrator, using the non-root owner of this checkout:
 
-```cron
-40 15 * * 1-5 /bin/bash /absolute/path/to/librus-watcher/cron.sh
+```sh
+sudo python3 scripts/install-system-timer.py --user "$USER" --install
 ```
 
-The wrapper sets the working directory and Node.js path, prevents overlapping scheduled runs with `flock`, and limits each run to 15 minutes. It writes output to the ignored local `cron.log`; scraper diagnostics remain in `run.log`. Changes remain undelivered in SQLite until delivery is implemented. Keep both logs private because output can contain school data.
+The installer renders the unit files from `systemd/`, verifies them, and enables the system timer before removing this project's former cron entry. It preserves unrelated cron jobs. The scraper runs as the checkout owner, with private file permissions. To review the generated files without installing, run `python3 scripts/install-system-timer.py --user "$USER" --prepare /tmp/librus-units`.
 
-Use `crontab -l` to inspect the installed schedule and `crontab -e` to change it. The computer must be awake at the scheduled time; cron does not replay runs missed while it is off or suspended.
+The service inhibits sleep and lid-triggered suspension while it runs, waits up to 90 seconds for NetworkManager after wake, and makes up to three attempts within 30 minutes on failure. After it exits, normal desktop sleep policy applies; the timer does not force the laptop back to sleep. A catch-up run can occur on a weekend if a weekday run was missed.
+
+The existing `cron.sh` wrapper sets the working directory and Node.js path, prevents overlapping runs with `flock`, and limits each collection attempt to 15 minutes. It writes output to the ignored local `cron.log`; scraper diagnostics remain in `run.log`. Changes remain undelivered in SQLite until delivery is implemented. Keep both logs private because output can contain school data.
+
+Inspect the schedule and last service result:
+
+```sh
+systemctl list-timers librus-watcher.timer
+systemctl status librus-watcher.service
+```
+
+The system units are installed in `/etc/systemd/system/`. Changing `systemd/` files in the repository requires reinstalling them. See the [systemd timer reference](https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html) for wake and catch-up behavior.
 
 ## Data inspection
 

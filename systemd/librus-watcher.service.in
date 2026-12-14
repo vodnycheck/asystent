@@ -1,0 +1,16 @@
+[Unit]
+Description=Collect Librus school data locally
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=30min
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+User=@RUN_USER@
+WorkingDirectory=@PROJECT_DIR@
+UMask=0077
+ExecStart=/usr/bin/systemd-inhibit --what=sleep:handle-lid-switch --mode=block --who=LibrusWatcher "--why=Finish scheduled school data collection" /bin/bash "@PROJECT_DIR@/cron.sh" --force
+TimeoutStartSec=18min
+Restart=on-failure
+RestartSec=2min

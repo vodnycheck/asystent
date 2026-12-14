@@ -32,7 +32,8 @@
 
 - [ ] Add structured run summaries and alert on authentication failures or scraper layout changes.
 - [ ] Document backup, retention, and deletion of the local database.
-- [x] Run through the user's crontab Monday through Friday at 15:40 Europe/Warsaw, with overlap protection and private local logs.
+- [x] Replace cron with a system timer at 15:40 Europe/Warsaw on weekdays, with wake from suspend and catch-up after power-off.
+- [ ] Observe a scheduled run that wakes the laptop from actual suspend; the timer is installed with `WakeSystem=true` and `Persistent=true`.
 
 ## Latest verification
 
