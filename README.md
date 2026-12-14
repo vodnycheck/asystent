@@ -1,6 +1,6 @@
 # LibrusWatcher
 
-LibrusWatcher signs in to Librus Synergia, collects grades, private messages, and school announcements, and stores them locally in SQLite. The first successful run creates a baseline. Later runs compare the site with that baseline and send updates through an outgoing-only Telegram bot. Private messages and grades bypass LLM processing. Announcements can use local Ollama or OpenRouter for relevance filtering and one Russian digest.
+LibrusWatcher signs in to Librus Synergia, collects grades, private messages, and school announcements, and stores them locally in SQLite. The first successful run creates a baseline. Later runs compare the site with that baseline and send updates through a Telegram bot. Private messages and grades bypass LLM processing. Announcements can use local Ollama or OpenRouter for relevance filtering and one Russian digest. The bot also accepts owner commands for settings and original announcement downloads.
 
 ## Requirements
 
@@ -23,12 +23,25 @@ The runner prefers `.env.school` when both credential files exist, then falls ba
 
 1. Create a dedicated bot using `/newbot` in [@BotFather](https://t.me/BotFather), or use an existing bot intended for this project.
 2. Put its token in the ignored environment file as `TELEGRAM_BOT_TOKEN=...`. Never paste the real token into an issue, commit, command argument, or shared log.
-3. Open your bot in Telegram and send `/start`. The application does not implement a `/start` response; this step lets the bot send you notifications.
+3. Open your bot in Telegram and send `/start`. This lets the bot send you notifications; once the listener is installed, `/start` also returns help.
 4. Run `bash telegram.sh discover-chat` to list private chats that have contacted the bot. Identify your own chat and put its numeric ID in the environment file as `TELEGRAM_CHAT_ID=...`. This command does not change webhooks, consume updates with an offset, or automatically choose a recipient.
 5. Run `bash telegram.sh verify` to check the bot and destination without sending school data.
 6. Run `bash telegram.sh preview` to review the local pending notifications, then `bash telegram.sh deliver` to send that queue. Scheduled collection uses the same sender automatically.
+7. Set `TELEGRAM_ORIGINALS_ENABLED=true`, then install the command listener: `sudo python3 scripts/install-telegram-listener.py --user "$USER" --install`. Run chat discovery before installing the listener; discovery refuses to compete with an active receiver.
 
-Private messages retain their original sender, date, subject and full text. Grade changes retain the existing subject snapshot format. With `ANNOUNCEMENT_MODE=llm`, announcements are filtered and combined into one Russian digest, retaining each announcement's publication date, author and source link. Long notifications are split within Telegram's size limit. With no updates or no relevant announcements, the bot stays silent.
+Private messages retain their original sender, date, subject and full text. Grade changes retain the existing subject snapshot format. With `ANNOUNCEMENT_MODE=llm`, announcements are filtered and combined into one Russian digest, retaining each announcement's publication date, author and source link. Long notifications are split within Telegram's size limit. With no updates the bot stays silent. When original downloads are enabled, a check with only filtered or held announcements still sends an originals button.
+
+### Commands and original announcements
+
+- `/help` (or `/start`): command reference in Russian.
+- `/model`: current mode, configured models and verification route.
+- `/model local`, `/model openrouter`, `/model auto`: save the selected mode in SQLite for subsequent processing runs. `local` keeps every stage local. `auto` can use OpenRouter according to the configured verification and fallback rules.
+- `/model default`: remove the saved preference and use `SUMMARY_BACKEND` from the environment file again.
+- `/originals`: download original announcements from the latest saved check containing new announcements.
+
+The saved mode survives restarts and takes precedence over the environment default. An explicit CLI `--backend` takes precedence for that invocation. In-progress processing keeps its existing configuration. Only settings are remembered; this feature does not create conversational LLM memory.
+
+The **«Загрузить оригиналы объявлений»** button returns all original announcement texts from its associated check, including announcements excluded by filtering or held for review. It does not export the entire accumulated history. Exports use immutable snapshots in SQLite and UTF-8 TXT documents, without translation or LLM processing. If no digest is available, a separate card carries the button. See [Telegram operations](docs/TELEGRAM.md) for service management, initial activation and delivery guarantees.
 
 Existing baseline records are not sent. Records already marked undelivered before Telegram was configured are included in the first delivery. Set `TELEGRAM_ENABLED=false` to pause sending while continuing local collection and queuing. Restore `true` to resume. To check counts without printing private content, run `bash telegram.sh status`.
 
@@ -36,7 +49,7 @@ Existing baseline records are not sent. Records already marked undelivered befor
 
 New source records and notification events are stored in the same SQLite transaction. Grade notifications keep immutable snapshots, even if a newer grade change arrives before the earlier one is sent. Each confirmed Telegram message part is checkpointed immediately; completed notifications are marked delivered individually. Already confirmed parts are not resent after a restart. Separate sender processes are protected by a renewable database lease, and the shell runners share a collection/delivery lock.
 
-Telegram rate limits honor `retry_after`, with at most three attempts per part in one run and no waits longer than 60 seconds inside an attempt. Explicitly rejected requests remain pending for a later run. A network timeout, unreadable response, server error, or crash after sending can leave the outcome unknown. Telegram `sendMessage` has no application idempotency key, so these parts are marked `uncertain` rather than automatically resent. The source remains undelivered and the run fails visibly for review. After checking Telegram and confirming that a notification was not received, use `bash telegram.sh retry-uncertain <notification-id>`, then `bash telegram.sh deliver`. Retrying an uncertain message that was already received can cause a duplicate.
+Telegram rate limits honor `retry_after`, with at most three attempts per part in one run and no waits longer than 60 seconds inside an attempt. Explicitly rejected requests remain pending for a later run. A network timeout, unreadable response, server error, or crash after sending can leave the outcome unknown. Telegram `sendMessage` and `sendDocument` have no application idempotency key, so these parts are marked `uncertain` rather than automatically resent. The source remains undelivered and the run fails visibly for review. After checking Telegram and confirming that a notification was not received, use `bash telegram.sh retry-uncertain <notification-id>`, then `bash telegram.sh deliver`. Retrying an uncertain message that was already received can cause a duplicate.
 
 If the uncertain parts were actually received, use `bash telegram.sh confirm-received <notification-id>` to record that confirmation locally without resending them. `bash telegram.sh preview` shows pending notification IDs and their text.
 

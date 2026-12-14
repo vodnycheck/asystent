@@ -1,0 +1,21 @@
+[Unit]
+Description=Librus Telegram commands and announcement originals
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=@RUN_USER@
+WorkingDirectory=@PROJECT_DIR@
+UMask=0077
+ExecStart=/bin/bash "@PROJECT_DIR@/telegram-listener.sh"
+Restart=on-failure
+RestartSec=30s
+TimeoutStopSec=90s
+NoNewPrivileges=true
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

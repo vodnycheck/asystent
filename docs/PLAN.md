@@ -14,12 +14,16 @@
 
 ## Telegram delivery
 
-- [x] Add an outgoing-only Telegram bot integration to the local change feed.
+- [x] Add Telegram delivery to the local change feed.
 - [x] Read the bot token and destination chat ID from local secrets; never commit them.
 - [x] Send only undelivered changes, checkpoint confirmed message parts, honor rate limits, and hold ambiguous sends for review instead of blindly resending.
 - [x] Format separate alerts for new messages, announcements, and grade changes.
 - [x] Add local queue preview, recipient verification, and setup documentation.
 - [x] Configure the real bot token and recipient, verify live delivery, and confirm a second delivery run sends nothing again.
+- [x] Add owner-only `/help`, `/model` and `/originals` commands, with a durable polling listener and chat-scoped command menu.
+- [x] Persist the selected local/OpenRouter/auto mode in SQLite across restarts; remember settings only, without conversation history.
+- [x] Attach original-announcement downloads to their specific check, including excluded and held sources; retain immutable snapshots and persistent document delivery checkpoints.
+- [x] Provide a separate originals button when no digest is produced, and document listener installation and uncertain uploads.
 
 ## LLM announcement processing
 
@@ -98,3 +102,5 @@ The older scheduled-job backup requested Russian translation of private messages
 - The pre-LLM database was backed up. SQLite integrity checking succeeded and all original source-table values remained unchanged after preview processing. No historical announcements were resent during LLM verification.
 - A private preview of three recent saved announcements held all three for audience review, including a mixed cancellation notice whose unsupported whole-notice exclusion was rejected by the cloud verifier. The immediate repeat used cached stages only. Preview results are local and do not enqueue or deliver historical records.
 - Recipe v3 separates Polish shortening and Russian translation, retains the Polish draft, independently checks both transformations and assembles the digest in code. Subagents ran 42 passing offline tests and two-case live checks with local Qwen 8B, local Qwen 4B Instruct and the 8B/Gemini hybrid. Both local models invented unsupported requirements that their own verification accepted. Hybrid verification detected and corrected the observed 8B error. See [model evaluation](MODEL_EVALUATION.md) for limits and actual measurements; two cases are not a general accuracy benchmark.
+- The Telegram commands and originals implementation passed 93 offline tests with synthetic SQLite records and fake APIs. Coverage includes owner authorization, per-check scope including excluded sources, immutable snapshots, Unicode document splitting, command/settings persistence, duplicate updates and callbacks, callback commit-before-acknowledgement, receiver/sender leases, uncertain uploads and CLI backend precedence. A separate CLI process confirmed explicit local mode overrides a saved cloud preference without changing that preference. No real API calls or credentials were used in these tests.
+- Before enabling original downloads, the live database was backed up using SQLite's backup API. Integrity checking passed, and hashes of every row in the message, announcement and grade source tables remained unchanged. A real availability card and a complete original TXT document from the latest stored announcement batch were delivered to the configured owner chat and checkpointed. These live API checks are separate from the offline test suite. The listener unit also passed `systemd-analyze verify` outside the restricted sandbox.
