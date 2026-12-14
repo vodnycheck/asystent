@@ -12,8 +12,8 @@ if ! command -v node >/dev/null 2>&1; then
   export PATH="/usr/lib/chatgpt/resources/cua_node/bin:/usr/lib/chatgpt/resources/cua_node/lib/node_modules/corepack/shims:$PATH"
 fi
 
-# Keep school data in ignored local files rather than cron email. Leave
-# undelivered records in SQLite for the future Telegram delivery integration.
+# Keep school data in ignored local files rather than cron email. Telegram
+# delivery checkpoints are stored locally in SQLite.
 exec >> "$BASE_DIR/cron.log" 2>&1
 exec 9> "$BASE_DIR/.cron.lock"
 if ! flock -n 9; then

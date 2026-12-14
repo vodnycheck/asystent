@@ -3,6 +3,9 @@ set -e
 umask 077
 
 BASE_DIR=$(cd "$(dirname "$0")" && pwd)
+cd "$BASE_DIR"
+exec 8> "$BASE_DIR/.run.lock"
+flock -w 60 8 || { echo '[LibrusWatcher] Another collection or delivery is running' >&2; exit 1; }
 ENV_FILE="$BASE_DIR/.env.school"
 if [ ! -f "$ENV_FILE" ] && [ -f "$BASE_DIR/.env" ]; then
   ENV_FILE="$BASE_DIR/.env"

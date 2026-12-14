@@ -6,6 +6,7 @@ const crypto = require('crypto');
 const Database = require('better-sqlite3');
 const puppeteerExtra = require('puppeteer-extra');
 const StealthPlugin = require('puppeteer-extra-plugin-stealth');
+const telegram = require('./telegram');
 puppeteerExtra.use(StealthPlugin());
 
 // --- Config ---
@@ -82,6 +83,7 @@ try { db.exec('ALTER TABLE grades ADD COLUMN delivered INTEGER DEFAULT 0'); } ca
 // Migrate from old 'sent' column if it exists
 try { db.exec('UPDATE messages SET delivered = sent WHERE delivered = 0 AND sent = 1'); } catch { /* sent column doesn't exist */ }
 try { db.exec('UPDATE announcements SET delivered = sent WHERE delivered = 0 AND sent = 1'); } catch { /* sent column doesn't exist */ }
+telegram.initialize(db);
 
 const stmts = {
   msgExists: db.prepare('SELECT 1 FROM messages WHERE id = ?'),
@@ -540,10 +542,19 @@ async function main() {
       for (const g of changedGrades) {
         stmts.gradeUpsert.run(g.id, g.userId, g.subjectId, g.subject, g.valuesJson, g.fingerprint, isInitialBaseline ? 1 : 0);
       }
+      if (!isInitialBaseline) {
+        telegram.enqueue(db, { messages: newMessages, announcements: newAnnouncements, grades: changedGrades });
+      }
       db.prepare("INSERT INTO metadata (key, value) VALUES ('initialized', datetime('now')) ON CONFLICT(key) DO NOTHING").run();
     });
     insertAll();
     log(`${isInitialBaseline ? 'Baseline' : 'DB updated'}: ${newMessages.length} messages, ${newAnnouncements.length} announcements, ${changedGrades.length} grade snapshots.`);
+
+    // Queue older undelivered records too. Network failures cannot roll back
+    // collected school data, and grade events retain their original snapshots.
+    telegram.backfill(db);
+    const delivery = await telegram.deliver(db, { log });
+    if (!delivery.enabled) log('Telegram is not configured or is disabled; changes remain queued locally');
 
     // 6. Output ALL undelivered items (includes newly scraped + previously scraped but not yet delivered)
     const undeliveredMsgs = stmts.undeliveredMessages.all();

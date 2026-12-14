@@ -5,7 +5,9 @@
   "description": "Monitors Librus Synergia for new messages and announcements",
   "scripts": {
     "start": "bash run.sh",
-    "check": "bash run.sh --force"
+    "check": "bash run.sh --force",
+    "test": "node --test test/*.test.js",
+    "telegram": "bash telegram.sh"
   },
   "dependencies": {
     "better-sqlite3": "^12.6.2",
