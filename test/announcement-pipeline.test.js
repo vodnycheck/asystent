@@ -26,8 +26,9 @@ function model({ decision = 'include', verify = true, onStage = () => {}, invent
     const result = task.stage === 'extract' ? { quote_ids: invented ? ['invented-id'] : task.input.cytaty.map(quote => quote.id) } :
       task.stage === 'filter' ? { decision, audience_scope: decision === 'exclude' ? 'other_only' : 'all',
         audience_quote_ids: ids, reason_pl: 'Reguła odbiorców', evidence_quote_ids: ids } :
-      task.stage === 'summarize' ? { title_ru: 'Школа закрыта', summary_ru: 'Школа закрыта. Это касается всех родителей.', evidence_quote_ids: ids } :
-      { decision_supported: verify, summary_supported: verify, issues_pl: verify ? [] : ['Niepotwierdzona informacja'] };
+      task.stage === 'summarize' ? { title_pl: 'Szkoła nieczynna', summary_pl: 'Szkoła nieczynna. Dotyczy wszystkich rodziców.', evidence_quote_ids: ids } :
+      task.stage === 'translate' ? { title_ru: 'Школа закрыта', summary_ru: 'Школа закрыта. Это касается всех родителей.' } :
+      { decision_supported: verify, draft_supported: verify, summary_supported: verify, issues_pl: verify ? [] : ['Niepotwierdzona informacja'] };
     llm.validateSchema(task.schema, result); task.validate?.(result); return result;
   } };
 }
@@ -55,8 +56,9 @@ test('every source chunk reaches extraction and verification receives the comple
       audienceId ||= task.input.cytaty.find(quote => quote.tekst.includes('wszystkich rodziców'))?.id;
       result = { quote_ids: task.input.cytaty.map(quote => quote.id) };
     } else if (task.stage === 'filter') result = { decision: 'include', audience_scope: 'all', audience_quote_ids: [audienceId], evidence_quote_ids: [audienceId], reason_pl: 'Cała szkoła' };
-    else if (task.stage === 'summarize') result = { title_ru: 'Школа', summary_ru: 'Объявление для всех родителей.', evidence_quote_ids: [audienceId] };
-    else { wholeSource = task.input.tekst_zrodlowy; result = { decision_supported: true, summary_supported: true, issues_pl: [] }; }
+    else if (task.stage === 'summarize') result = { title_pl: 'Szkoła', summary_pl: 'Ogłoszenie dla wszystkich rodziców.', evidence_quote_ids: [audienceId] };
+    else if (task.stage === 'translate') result = { title_ru: 'Школа', summary_ru: 'Объявление для всех родителей.' };
+    else { wholeSource = task.input.tekst_zrodlowy; result = { decision_supported: true, draft_supported: true, summary_supported: true, issues_pl: [] }; }
     llm.validateSchema(task.schema, result); task.validate?.(result); return result;
   } };
   const result = await pipeline.analyze(db, item, { client, ctx: pipeline.context(env), runId: 'long-source' });
@@ -65,16 +67,83 @@ test('every source chunk reaches extraction and verification receives the comple
   assert.equal(wholeSource, extracted);
 });
 
+test('Polish shortening and Russian translation have separate schemas and evidence stays controlled by code', async t => {
+  const db = fixture(t);
+  const item = { ...source, content: source.content + '\nDodatkowy akapit źródła, którego nie ma w skrócie.' };
+  const stages = [];
+  let draft;
+  const client = model({ item: { ...item, content: source.content + '\n' }, onStage: task => {
+    stages.push(task.stage);
+    if (task.stage === 'summarize') {
+      assert.deepEqual(Object.keys(task.schema.properties).sort(), ['evidence_quote_ids','summary_pl','title_pl']);
+      assert.ok(task.input.cytaty.some(quote => quote.tekst.includes('Dodatkowy akapit')));
+    }
+    if (task.stage === 'translate') {
+      assert.deepEqual(Object.keys(task.schema.properties).sort(), ['summary_ru','title_ru']);
+      assert.equal(task.schema.additionalProperties, false);
+      assert.deepEqual(task.input, { title_pl: 'Szkoła nieczynna', summary_pl: 'Szkoła nieczynna. Dotyczy wszystkich rodziców.' });
+      assert.ok(!JSON.stringify(task.input).includes('Dodatkowy akapit'));
+      assert.throws(() => llm.validateSchema(task.schema, { title_ru: 'Школа', summary_ru: 'Закрыта.', evidence_quote_ids: ['invented-id'] }));
+    }
+    if (task.stage === 'verify') {
+      draft = task.input.skrot_pl;
+      assert.equal(task.input.tekst_zrodlowy, item.title + '\n' + item.content);
+      assert.deepEqual(Object.keys(task.input.summary).sort(), ['summary_ru','title_ru']);
+    }
+  } });
+  const result = await pipeline.analyze(db, item, { client, ctx: pipeline.context(env), runId: 'separate-stages' });
+  assert.equal(result.status, 'ready');
+  assert.deepEqual(stages, ['extract','filter','summarize','translate','verify']);
+  assert.deepEqual(result.summary.draft_pl, draft);
+  assert.deepEqual(result.summary.evidence_quote_ids, draft.evidence_quote_ids);
+  assert.deepEqual(result.summary.evidence_quotes, [source.content + '\n']);
+});
+
+test('excluded or uncertain announcements never reach shortening or translation', async t => {
+  for (const decision of ['exclude', 'review']) {
+    const db = fixture(t); const stages = [];
+    const item = decision === 'exclude' ? { ...source, content: 'Zajęcia klas 6A są odwołane.' } : source;
+    const result = await pipeline.analyze(db, item, { client: model({ decision, item, onStage: task => stages.push(task.stage) }),
+      ctx: pipeline.context(env), runId: 'no-translation-' + decision });
+    assert.equal(result.status, decision === 'exclude' ? 'excluded' : 'review');
+    assert.equal(result.summary, null);
+    assert.ok(!stages.includes('summarize'));
+    assert.ok(!stages.includes('translate'));
+  }
+});
+
+test('invalid Polish drafts or Russian translations fail closed before verification and delivery', async t => {
+  for (const stage of ['summarize', 'translate']) {
+    const db = fixture(t); insert(db); const base = model(); let verified = false;
+    const client = { run: async task => {
+      if (task.stage === 'verify') verified = true;
+      if (task.stage !== stage) return base.run(task);
+      const result = stage === 'summarize' ? { title_pl: 'Школа', summary_pl: 'Школа закрыта.', evidence_quote_ids: ['q2'] } :
+        { title_ru: 'Szkoła', summary_ru: 'Szkoła nieczynna.' };
+      llm.validateSchema(task.schema, result); task.validate?.(result); return result;
+    } };
+    const result = await pipeline.prepare(db, { env, client });
+    assert.equal(result.failures, 1);
+    assert.equal(verified, false);
+    assert.equal(result.digest, null);
+    assert.equal(db.prepare('SELECT status FROM announcement_jobs').get().status, 'error');
+    assert.equal(db.prepare('SELECT content FROM announcements').get().content, source.content);
+  }
+});
+
 test('stages preserve original source, aggregate all included announcements, and acknowledge only digest members', async t => {
   const db = fixture(t); insert(db); insert(db, { ...source, id: 'b' });
   const stages = [];
   const result = await pipeline.prepare(db, { env, client: model({ onStage: task => stages.push(task.stage) }) });
-  assert.deepEqual(stages, ['extract','filter','summarize','verify','extract','filter','summarize','verify']);
+  assert.deepEqual(stages, ['extract','filter','summarize','translate','verify','extract','filter','summarize','translate','verify']);
   assert.ok(result.digest); assert.equal(db.prepare('SELECT count(*) n FROM telegram_notifications').get().n, 1);
   const notification = db.prepare('SELECT * FROM telegram_notifications').get();
   assert.equal(notification.kind, 'announcement_digest'); assert.ok(notification.text.includes('1. Школа закрыта'));
   assert.ok(notification.text.includes('2. Школа закрыта')); assert.ok(notification.text.includes(source.date));
   assert.equal(db.prepare("SELECT content FROM announcements WHERE id='a'").get().content, source.content);
+  const saved = JSON.parse(db.prepare("SELECT summary_json FROM announcement_jobs WHERE source_id='a'").get().summary_json);
+  assert.equal(saved.draft_pl.summary_pl, 'Szkoła nieczynna. Dotyczy wszystkich rodziców.');
+  assert.deepEqual(saved.evidence_quote_ids, saved.draft_pl.evidence_quote_ids);
   insert(db, { ...source, id: 'later' });
   // Do not process the later source while confirming the already immutable digest.
   await telegram.deliver(db, { config, env: { ANNOUNCEMENT_MODE: 'llm' }, sleep: async () => {}, request: async () => ({ message_id: 1 }) }).catch(() => {});
@@ -184,18 +253,63 @@ test('explicit local mode overrides cloud verification, while auto can use a sep
   assert.equal(hybrid.client.config.mode, 'auto'); assert.equal(hybrid.verifyClient.config.mode, 'cloud');
 });
 
-test('one correction is independently checked; persistent errors are held without a retry loop', async t => {
+test('one Russian correction only sees the Polish draft; persistent errors are held without a retry loop', async t => {
   for (const correctedSupported of [true, false]) {
     const db = fixture(t); const base = model(); const stages = [];
     const verifier = { run: async task => {
       stages.push(task.stage);
-      if (task.stage === 'repair') return { title_ru: 'Школа закрыта', summary_ru: 'Школа закрыта.', evidence_quote_ids: ['q2'] };
-      return { decision_supported: true, summary_supported: task.stage === 'verify_corrected' && correctedSupported,
+      let result;
+      if (task.stage === 'repair') {
+        assert.deepEqual(Object.keys(task.input).sort(), ['poprzedni_przeklad','summary_pl','title_pl','uwagi_recenzenta']);
+        assert.equal(task.input.summary_pl, 'Szkoła nieczynna. Dotyczy wszystkich rodziców.');
+        result = { title_ru: 'Школа закрыта', summary_ru: 'Школа закрыта.' };
+      } else result = { decision_supported: true, draft_supported: true,
+        summary_supported: task.stage === 'verify_corrected' && correctedSupported,
         issues_pl: task.stage === 'verify_corrected' && correctedSupported ? [] : ['Niepotwierdzony obowiązek'] };
+      llm.validateSchema(task.schema, result); task.validate?.(result); return result;
     } };
     const result = await pipeline.analyze(db, source, { client: base, verifyClient: verifier, ctx: pipeline.context(env), runId: 'repair-test' });
     assert.deepEqual(stages, ['verify', 'repair', 'verify_corrected']);
     assert.equal(result.status, correctedSupported ? 'ready' : 'review');
+    assert.ok(result.decision.initial_verification);
+  }
+});
+
+test('one Polish correction is translated separately and independently checked against the original', async t => {
+  for (const correctedSupported of [true, false]) {
+    const db = fixture(t); const stages = []; let correctedDraft;
+    const verifier = { run: async task => {
+      stages.push(task.stage); let result;
+      if (task.stage === 'repair_summary') {
+        assert.equal(task.input.tekst_zrodlowy, source.title + '\n' + source.content);
+        assert.equal(task.input.skrot_pl.title_pl, 'Szkoła nieczynna');
+        result = { title_pl: 'Zamknięcie szkoły', summary_pl: 'Szkoła nieczynna.', evidence_quote_ids: ['q2'] };
+        correctedDraft = result;
+      } else if (task.stage === 'translate_corrected') {
+        assert.deepEqual(task.input, { title_pl: 'Zamknięcie szkoły', summary_pl: 'Szkoła nieczynna.' });
+        assert.deepEqual(Object.keys(task.schema.properties).sort(), ['summary_ru','title_ru']);
+        result = { title_ru: 'Школа закрыта', summary_ru: 'Школа закрыта.' };
+      } else {
+        if (task.stage === 'verify_corrected') {
+          assert.deepEqual(task.input.skrot_pl, correctedDraft);
+          assert.equal(task.input.tekst_zrodlowy, source.title + '\n' + source.content);
+          assert.equal(Object.hasOwn(task.input.decyzja, 'initial_draft_pl'), false);
+          assert.equal(Object.hasOwn(task.input.decyzja, 'initial_verification'), false);
+        }
+        result = { decision_supported: true,
+          draft_supported: task.stage === 'verify_corrected' && correctedSupported,
+          summary_supported: task.stage === 'verify_corrected' && correctedSupported,
+          issues_pl: task.stage === 'verify_corrected' && correctedSupported ? [] : ['Błąd skrótu'] };
+      }
+      llm.validateSchema(task.schema, result); task.validate?.(result); return result;
+    } };
+    const result = await pipeline.analyze(db, source, { client: model(), verifyClient: verifier,
+      ctx: pipeline.context(env), runId: 'draft-repair-test' });
+    assert.deepEqual(stages, ['verify','repair_summary','translate_corrected','verify_corrected']);
+    assert.equal(result.status, correctedSupported ? 'ready' : 'review');
+    assert.deepEqual(result.summary.draft_pl, correctedDraft);
+    assert.deepEqual(result.summary.evidence_quote_ids, correctedDraft.evidence_quote_ids);
+    assert.equal(result.decision.initial_draft_pl.title_pl, 'Szkoła nieczynna');
     assert.ok(result.decision.initial_verification);
   }
 });

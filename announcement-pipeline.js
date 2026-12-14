@@ -12,8 +12,10 @@ const schemas = {
   filter: object({ decision: { type: 'string', enum: ['include', 'exclude', 'review'] },
     audience_scope: { type: 'string', enum: ['all', 'target', 'other_only', 'unknown'] },
     audience_quote_ids: strings(), reason_pl: string(), evidence_quote_ids: strings() }),
-  summarize: object({ title_ru: string(300), summary_ru: string(1600), evidence_quote_ids: strings() }),
-  verify: object({ decision_supported: { type: 'boolean' }, summary_supported: { type: 'boolean' }, issues_pl: strings() }),
+  summarize: object({ title_pl: string(300), summary_pl: string(1600), evidence_quote_ids: strings() }),
+  translate: object({ title_ru: string(300), summary_ru: string(1600) }),
+  verify: object({ decision_supported: { type: 'boolean' }, draft_supported: { type: 'boolean' },
+    summary_supported: { type: 'boolean' }, issues_pl: strings() }),
 };
 
 function initialize(db) {
@@ -50,10 +52,10 @@ function context(env = process.env) {
   }
   const policyFile = path.resolve(__dirname, env.ANNOUNCEMENT_POLICY_FILE || 'config/announcement-policy.pl.json');
   const policy = JSON.parse(fs.readFileSync(policyFile, 'utf8'));
-  const prompts = Object.fromEntries(['extract', 'filter', 'summarize', 'verify', 'repair'].map(stage =>
+  const prompts = Object.fromEntries(['extract', 'filter', 'summarize', 'translate', 'verify', 'repair', 'repair-summary'].map(stage =>
     [stage, fs.readFileSync(path.join(__dirname, 'prompts', `${stage}.pl.txt`), 'utf8').trim()]));
   const profile = { rocznik: grade, oddzial: schoolClass || null };
-  return { profile, policy, prompts, recipe: llm.hash(['announcement-pipeline-v2', profile, policy, prompts]) };
+  return { profile, policy, prompts, recipe: llm.hash(['announcement-pipeline-v3', profile, policy, prompts]) };
 }
 
 function queue(db, item) {
@@ -172,32 +174,49 @@ async function analyze(db, item, { client, verifyClient = client, runId, ctx = c
       guard_reason_pl: 'Brak jednoznacznego potwierdzenia zakresu odbiorców; automatyczna decyzja zablokowana.' }, summary: null };
   }
   if (decision.decision === 'review') return { status: 'review', decision, summary: null };
+  let draft = null;
   let summary = null;
+  const validateDraft = result => {
+    resolveQuotes(result.evidence_quote_ids, evidence, true);
+    if (/[А-Яа-яЁё]/.test(result.title_pl + result.summary_pl)) throw new llm.LLMError('Polish summary must not be a Russian translation');
+  };
+  const validateTranslation = result => {
+    if (!/[А-Яа-яЁё]/.test(result.title_ru) || !/[А-Яа-яЁё]/.test(result.summary_ru)) throw new llm.LLMError('Translation must be in Russian');
+  };
+  const translationInput = () => ({ title_pl: draft.title_pl, summary_pl: draft.summary_pl });
+  const attachTranslation = translated => ({ ...translated, draft_pl: draft,
+    evidence_quote_ids: draft.evidence_quote_ids, evidence_quotes: resolveQuotes(draft.evidence_quote_ids, evidence) });
+  const translate = async (translator, stage) => attachTranslation(await translator.run({ runId, stage,
+    system: ctx.prompts.translate, input: translationInput(), schema: schemas.translate, validate: validateTranslation }));
   if (decision.decision === 'include') {
-    const generated = await client.run({ runId, stage: 'summarize', system: ctx.prompts.summarize, input: common, schema: quoteSchema(schemas.summarize, evidence),
-      validate: result => {
-        resolveQuotes(result.evidence_quote_ids, evidence, true);
-        if (!/[А-Яа-яЁё]/.test(result.title_ru) || !/[А-Яа-яЁё]/.test(result.summary_ru)) throw new llm.LLMError('Summary must be in Russian');
-      } });
-    summary = { ...generated, evidence_quotes: resolveQuotes(generated.evidence_quote_ids, evidence) };
+    draft = await client.run({ runId, stage: 'summarize', system: ctx.prompts.summarize, input: common,
+      schema: quoteSchema(schemas.summarize, evidence), validate: validateDraft });
+    summary = await translate(client, 'translate');
   }
-  const verifyInput = () => ({ ...common, tekst_zrodlowy: source, decyzja: decision, summary });
+  const filterDecision = { ...decision };
+  const verifyInput = () => ({ ...common, tekst_zrodlowy: source, decyzja: filterDecision, skrot_pl: draft,
+    summary: summary ? { title_ru: summary.title_ru, summary_ru: summary.summary_ru } : null });
   let verification = await verifyClient.run({ runId, stage: 'verify', system: ctx.prompts.verify,
     input: verifyInput(), schema: schemas.verify });
-  if (verification.decision_supported && !verification.summary_supported && summary) {
+  if (verification.decision_supported && (!verification.draft_supported || !verification.summary_supported) && summary) {
     const initial = verification;
-    const repaired = await verifyClient.run({ runId, stage: 'repair', system: ctx.prompts.repair,
-      input: { ...verifyInput(), uwagi_recenzenta: initial.issues_pl }, schema: quoteSchema(schemas.summarize, evidence),
-      validate: result => {
-        resolveQuotes(result.evidence_quote_ids, evidence, true);
-        if (!/[А-Яа-яЁё]/.test(result.title_ru) || !/[А-Яа-яЁё]/.test(result.summary_ru)) throw new llm.LLMError('Summary must be in Russian');
-      } });
-    summary = { ...repaired, evidence_quotes: resolveQuotes(repaired.evidence_quote_ids, evidence) };
+    if (!verification.draft_supported) {
+      decision.initial_draft_pl = draft;
+      draft = await verifyClient.run({ runId, stage: 'repair_summary', system: ctx.prompts['repair-summary'],
+        input: { ...common, tekst_zrodlowy: source, skrot_pl: draft, uwagi_recenzenta: initial.issues_pl },
+        schema: quoteSchema(schemas.summarize, evidence), validate: validateDraft });
+      summary = await translate(verifyClient, 'translate_corrected');
+    } else {
+      const repaired = await verifyClient.run({ runId, stage: 'repair', system: ctx.prompts.repair,
+        input: { ...translationInput(), poprzedni_przeklad: { title_ru: summary.title_ru, summary_ru: summary.summary_ru },
+          uwagi_recenzenta: initial.issues_pl }, schema: schemas.translate, validate: validateTranslation });
+      summary = attachTranslation(repaired);
+    }
     verification = await verifyClient.run({ runId, stage: 'verify_corrected', system: ctx.prompts.verify,
       input: verifyInput(), schema: schemas.verify });
     decision.initial_verification = initial;
   }
-  if (!verification.decision_supported || !verification.summary_supported || verification.issues_pl.length) {
+  if (!verification.decision_supported || !verification.draft_supported || !verification.summary_supported || verification.issues_pl.length) {
     return { status: 'review', decision: { ...decision, verification }, summary };
   }
   return { status: decision.decision === 'exclude' ? 'excluded' : 'ready', decision: { ...decision, verification }, summary };
