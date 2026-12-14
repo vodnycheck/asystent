@@ -7,9 +7,11 @@ Status: implemented draft, awaiting the parent's editorial review. The live prof
 - [Filtering policy](../config/announcement-policy.pl.json): inclusion, exclusion and precedence.
 - [Extraction instructions](../prompts/extract.pl.txt): exact quotations and complete source coverage.
 - [Filtering instructions](../prompts/filter.pl.txt): evidence and uncertain cases.
-- [Russian summary instructions, written in Polish](../prompts/summarize.pl.txt).
-- [Verification instructions](../prompts/verify.pl.txt): comparison against the full original.
-- [Correction instructions](../prompts/repair.pl.txt): one source-based correction after failed verification, followed by another check.
+- [Polish shortening instructions](../prompts/summarize.pl.txt): no translation in this call.
+- [Translation instructions, written in Polish](../prompts/translate.pl.txt): translate only the short Polish draft into Russian.
+- [Verification instructions](../prompts/verify.pl.txt): independently check shortening and translation against the full original.
+- [Polish draft correction](../prompts/repair-summary.pl.txt): repair against the source before a separate translation.
+- [Russian translation correction](../prompts/repair.pl.txt): translate the accepted Polish draft faithfully. Only one correction cycle is allowed, followed by another check.
 
 ## Proposed interpretation
 
