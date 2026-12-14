@@ -9,6 +9,7 @@ run.log
 cron.log
 .cron.lock
 .run.lock
+.telegram-listener.lock
 debug-*.png
 reviews/
 *.sqlite

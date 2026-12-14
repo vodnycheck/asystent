@@ -2,11 +2,25 @@
 'use strict';
 
 const path = require('node:path');
+const fs = require('node:fs');
 const Database = require('better-sqlite3');
 const telegram = require('./telegram');
+const originals = require('./originals');
 
 async function main() {
   const command = process.argv[2] || 'status';
+  if (command === 'discover-chat') {
+    const databasePath = process.env.LIBRUS_DB_PATH || path.join(__dirname, 'librus.db');
+    if (fs.existsSync(databasePath)) {
+      const state = new Database(databasePath, { readonly: true });
+      try {
+        if (state.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='telegram_receiver_lock'").get() &&
+            state.prepare('SELECT 1 FROM telegram_receiver_lock WHERE expires_at>?').get(Date.now())) {
+          throw new Error('Telegram listener is active; stop it before using discover-chat');
+        }
+      } finally { state.close(); }
+    }
+  }
   if (['bot-info', 'discover-chat', 'verify'].includes(command)) {
     const request = telegram.createClient(process.env.TELEGRAM_BOT_TOKEN);
     const bot = await request('getMe');
@@ -45,6 +59,20 @@ async function main() {
       case 'preview':
         console.log(JSON.stringify(db.prepare('SELECT id,kind,text FROM telegram_notifications WHERE delivered_at IS NULL ORDER BY rowid').all(), null, 2));
         break;
+      case 'originals-latest': {
+        if (!originals.enabled()) throw new Error('Set TELEGRAM_ORIGINALS_ENABLED=true first');
+        const latest = db.prepare('SELECT max(scraped_at) stamp FROM announcements').get().stamp;
+        const items = db.prepare('SELECT * FROM announcements WHERE scraped_at=? ORDER BY rowid').all(latest);
+        if (!items.length) throw new Error('No saved announcement check is available');
+        const collections = originals.capture(db, items);
+        const cards = originals.ensureCards(db);
+        console.log(JSON.stringify({ capturedCollections: collections.length, queuedCards: cards, announcements: items.length }));
+        break;
+      }
+      case 'deliver-replies':
+        console.log(JSON.stringify(await telegram.deliver(db, { processAnnouncements: false,
+          kinds: ['announcement_originals','announcement_originals_available','bot_reply'], log: text => console.error(text) })));
+        break;
       case 'deliver': {
         const result = await telegram.deliver(db, { log: message => console.error(`[LibrusWatcher] ${message}`) });
         if (!result.enabled) throw new Error('Telegram delivery is disabled or not configured');
@@ -61,7 +89,7 @@ async function main() {
         break;
       }
       default:
-        throw new Error('Commands: status, preview, bot-info, discover-chat, verify, deliver, retry-uncertain <notification-id>, confirm-received <notification-id>');
+        throw new Error('Commands: status, preview, bot-info, discover-chat, verify, deliver, originals-latest, deliver-replies, retry-uncertain <notification-id>, confirm-received <notification-id>');
     }
   } finally {
     db.close();

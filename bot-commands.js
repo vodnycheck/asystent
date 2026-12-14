@@ -1,0 +1,72 @@
+'use strict';
+
+const crypto = require('node:crypto');
+const settings = require('./bot-settings');
+const originals = require('./originals');
+
+const menu = [
+  { command: 'help', description: 'Команды и возможности бота' },
+  { command: 'model', description: 'Выбранная модель: local, openrouter, auto' },
+  { command: 'originals', description: 'Оригиналы объявлений последней проверки' },
+];
+
+function modelText(db, config, env, changed = false) {
+  const effective = settings.effectiveEnv(db, { ...env, TELEGRAM_CHAT_ID: String(config.chatId) });
+  const mode = effective.SUMMARY_BACKEND;
+  const label = { local: 'локальная', cloud: 'OpenRouter', auto: 'автоматический' }[mode] || mode;
+  const verifier = mode === 'local' ? 'локальная' : (env.ANNOUNCEMENT_VERIFY_BACKEND === 'cloud' ? 'OpenRouter' : 'по выбранному режиму');
+  return [`🧠 Режим обработки объявлений: ${label}`,
+    `Локальная модель: ${env.OLLAMA_SUMMARY_MODEL || 'qwen3:8b'}`,
+    `OpenRouter: ${env.OPENROUTER_SUMMARY_MODEL || 'google/gemini-3.8-flash'}`,
+    `Проверка: ${verifier}.`, changed ? 'Выбор сохранён и действует для следующих запусков обработки.' : '',
+    'В local все этапы работают без облака. В auto возможны обращения к OpenRouter.'].filter(Boolean).join('\n');
+}
+
+function helpText() {
+  return ['Команды бота:', '/help — эта справка', '/model — текущий режим обработки объявлений',
+    '/model local — только локальная модель, включая проверку', '/model openrouter — обработка через OpenRouter',
+    '/model auto — локальная обработка с настроенной облачной проверкой и резервом',
+    '/model default — вернуть режим из локального env-файла',
+    '/originals — TXT с оригиналами всех новых объявлений последней проверки, включая отфильтрованные', '',
+    'Выбранный режим сохраняется после перезапуска. Сообщения и оценки приходят без LLM обработки.',
+    'На дайджесте также есть кнопка «Загрузить оригиналы объявлений». Если все объявления отфильтрованы, кнопка приходит отдельно.',
+    'Бот работает, когда компьютер включён и подключён к сети.'].join('\n');
+}
+
+function acceptUpdate(db, update, { config, env = process.env, stateKey = 'default', username } = {}) {
+  if (update.callback_query) return originals.acceptUpdate(db, update, { config, stateKey });
+  if (!Number.isSafeInteger(update.update_id) || update.update_id < 0) throw new Error('Invalid Telegram update ID');
+  return db.transaction(() => {
+    if (update.update_id < originals.nextOffset(db, stateKey)) return { accepted: false, duplicate: true };
+    db.prepare(`INSERT INTO telegram_receiver_state(id,next_offset) VALUES (?,?) ON CONFLICT(id)
+      DO UPDATE SET next_offset=max(next_offset,excluded.next_offset)`).run(stateKey, update.update_id + 1);
+    const message = update.message;
+    if (message?.chat?.type !== 'private' || String(message.chat.id) !== String(config.chatId) ||
+        String(message.from?.id) !== String(config.chatId) || message.from?.is_bot || typeof message.text !== 'string' || message.text.length > 256) return { accepted: false };
+    const parsed = /^\/(help|start|model|originals)(?:@([A-Za-z0-9_]+))?(?:\s+([^\n]*))?\s*$/.exec(message.text);
+    if (!parsed || (parsed[2] && parsed[2].toLowerCase() !== (username || '').toLowerCase())) return { accepted: false };
+    const command = parsed[1]; const argument = (parsed[3] || '').trim().toLowerCase();
+    const notificationId = `bot-reply:${crypto.createHash('sha256').update(`${stateKey}:${update.update_id}`).digest('hex')}`;
+    let text; let kind = 'bot_reply'; let sourceId = String(update.update_id);
+    if (command === 'model') {
+      const mode = argument === 'openrouter' ? 'cloud' : argument;
+      if (!argument) text = modelText(db, config, env);
+      else if (['auto','local','cloud','default'].includes(mode)) {
+        settings.set(db, config.chatId, mode);
+        text = modelText(db, config, env, true);
+      } else text = 'Используй /model local, /model openrouter, /model auto или /model default.';
+    } else if (command === 'originals') {
+      const collection = db.prepare('SELECT id FROM announcement_collections ORDER BY created_at DESC,rowid DESC LIMIT 1').get();
+      if (!collection) text = 'Пока нет сохранённой проверки с новыми объявлениями.';
+      else {
+        const pending = db.prepare("SELECT id FROM telegram_notifications WHERE kind='announcement_originals' AND source_id=? AND delivered_at IS NULL LIMIT 1").get(collection.id);
+        if (pending) text = 'Запрос оригиналов уже принят. При неопределённом результате отправки потребуется проверка доставки.';
+        else { text = originals.exportText(db, collection.id); kind = 'announcement_originals'; sourceId = collection.id; }
+      }
+    } else text = helpText();
+    db.prepare('INSERT OR IGNORE INTO telegram_notifications(id,kind,source_id,text) VALUES (?,?,?,?)').run(notificationId, kind, sourceId, text);
+    return { accepted: true, command, notificationId };
+  })();
+}
+
+module.exports = { menu, modelText, helpText, acceptUpdate };

@@ -7,15 +7,19 @@ const Database = require('better-sqlite3');
 const telegram = require('./telegram');
 const pipeline = require('./announcement-pipeline');
 const llm = require('./llm');
+const botSettings = require('./bot-settings');
 
 async function main() {
   const [command = 'status', ...args] = process.argv.slice(2);
   const env = { ...process.env };
   const backendIndex = args.indexOf('--backend');
-  if (backendIndex !== -1) env.SUMMARY_BACKEND = args[backendIndex + 1];
+  const backendOverride = backendIndex === -1 ? undefined : args[backendIndex + 1];
+  if (backendIndex !== -1 && !['auto','local','cloud'].includes(backendOverride)) throw new Error('Specify --backend local, cloud or auto');
   const db = new Database(env.LIBRUS_DB_PATH || path.join(__dirname, 'librus.db'));
   try {
     telegram.initialize(db);
+    Object.assign(env, botSettings.effectiveEnv(db, env));
+    if (backendOverride !== undefined) env.SUMMARY_BACKEND = backendOverride;
     if (command === 'status') {
       const config = llm.settings(env);
       console.log(JSON.stringify({ mode: pipeline.mode(env), profile: pipeline.context(env).profile,
@@ -51,7 +55,7 @@ async function main() {
     } else if (command === 'process') {
       if (pipeline.mode(env) !== 'llm') throw new Error('Set ANNOUNCEMENT_MODE=llm to process pending announcements');
       telegram.backfill(db);
-      console.log(JSON.stringify(await pipeline.prepare(db, { env, log: text => console.error(text) })));
+      console.log(JSON.stringify(await pipeline.prepare(db, { env, backendOverride, log: text => console.error(text) })));
       // Processing queues the digest; only telegram.sh deliver sends it.
     } else if (command === 'requeue') {
       if (!args[0] || args[0].startsWith('--')) throw new Error('Specify one held or excluded source ID');

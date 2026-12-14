@@ -2,6 +2,7 @@
 
 const crypto = require('node:crypto');
 const announcements = require('./announcement-pipeline');
+const originals = require('./originals');
 
 function initialize(db) {
   db.pragma('busy_timeout = 5000');
@@ -23,6 +24,7 @@ function initialize(db) {
     );
   `);
   announcements.initialize(db);
+  originals.initialize(db);
 }
 
 function formatNotification(kind, item) {
@@ -58,6 +60,7 @@ function splitText(text) {
 }
 
 function enqueue(db, changes, { backfill = false, env = process.env } = {}) {
+  if (originals.enabled(env)) originals.capture(db, changes.announcements);
   const insert = db.prepare('INSERT OR IGNORE INTO telegram_notifications (id,kind,source_id,fingerprint,text) VALUES (?,?,?,?,?)');
   let added = 0;
   for (const [kind, items] of [['message', changes.messages], ['announcement', changes.announcements], ['grade', changes.grades]]) {
@@ -75,6 +78,7 @@ function enqueue(db, changes, { backfill = false, env = process.env } = {}) {
       // Each observed grade change is its own event, even an A -> B -> A cycle.
       const id = kind === 'grade' ? crypto.randomUUID() : `${kind}:${item.id}`;
       added += insert.run(id, kind, item.id, fingerprint, formatNotification(kind, item)).changes;
+      if (kind === 'announcement') originals.bindForSources(db, id, [item.id]);
     }
   }
   return added;
@@ -108,28 +112,37 @@ class TelegramError extends Error {
 function createClient(token, fetchImpl = globalThis.fetch) {
   if (!token || !/^\d+:[A-Za-z0-9_-]+$/.test(token)) throw new Error('Invalid TELEGRAM_BOT_TOKEN format');
   return async (method, payload = {}) => {
-    if (!['getMe', 'getWebhookInfo', 'getUpdates', 'sendMessage', 'getChat'].includes(method)) throw new Error('Unsupported Telegram method');
+    if (!['getMe', 'getWebhookInfo', 'getUpdates', 'sendMessage', 'sendDocument', 'answerCallbackQuery', 'setMyCommands', 'getChat'].includes(method)) throw new Error('Unsupported Telegram method');
     let response;
     let body;
     try {
+      let requestBody = JSON.stringify(payload);
+      let headers = { 'content-type': 'application/json' };
+      if (method === 'sendDocument') {
+        requestBody = new FormData();
+        requestBody.set('chat_id', String(payload.chat_id));
+        requestBody.set('document', new Blob([payload.documentText], { type: 'text/plain;charset=utf-8' }), payload.filename);
+        if (payload.caption) requestBody.set('caption', payload.caption);
+        headers = {};
+      }
       response = await fetchImpl(`https://api.telegram.org/bot${token}/${method}`, {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(payload), signal: AbortSignal.timeout(20000), redirect: 'error',
+        method: 'POST', headers, body: requestBody,
+        signal: AbortSignal.timeout(method === 'sendDocument' ? 60000 : method === 'getUpdates' ? 35000 : 20000), redirect: 'error',
       });
       body = await response.json();
     } catch {
       // Never log raw fetch errors: their URLs can contain the bot token.
-      throw new TelegramError('Telegram network/response failure; delivery outcome is unknown', { uncertain: method === 'sendMessage' });
+      throw new TelegramError('Telegram network/response failure; delivery outcome is unknown', { uncertain: ['sendMessage','sendDocument'].includes(method) });
     }
     if (!response.ok || !body.ok) {
       const code = Number(body.error_code || response.status);
       throw new TelegramError(`Telegram rejected request (code ${code})`, {
-        uncertain: method === 'sendMessage' && code >= 500,
+        uncertain: ['sendMessage','sendDocument'].includes(method) && code >= 500,
         rateLimited: code === 429,
         retryAfter: Number(body.parameters?.retry_after) || 1,
       });
     }
-    if (method === 'sendMessage' && !Number.isInteger(body.result?.message_id)) {
+    if (['sendMessage','sendDocument'].includes(method) && !Number.isInteger(body.result?.message_id)) {
       throw new TelegramError('Telegram response has no message ID; delivery outcome is unknown', { uncertain: true });
     }
     return body.result;
@@ -138,7 +151,9 @@ function createClient(token, fetchImpl = globalThis.fetch) {
 
 function acknowledge(db, notification) {
   db.prepare("UPDATE telegram_notifications SET delivered_at=datetime('now') WHERE id=?").run(notification.id);
-  if (notification.kind === 'announcement_digest') {
+  if (['announcement_originals','announcement_originals_available','bot_reply'].includes(notification.kind)) {
+    // Export acknowledgements never alter collection/filter/digest state.
+  } else if (notification.kind === 'announcement_digest') {
     announcements.markDelivered(db, notification.id);
   } else if (notification.kind === 'grade') {
     db.prepare(`UPDATE grades SET delivered=1 WHERE id=? AND fingerprint=? AND NOT EXISTS (
@@ -150,7 +165,7 @@ function acknowledge(db, notification) {
   }
 }
 
-async function deliver(db, { config = configFromEnv(), request, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), log = () => {}, env = process.env, announcementClient } = {}) {
+async function deliver(db, { config = configFromEnv(), request, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), log = () => {}, env = process.env, announcementClient, processAnnouncements = true, kinds } = {}) {
   if (!config) return { enabled: false, sent: 0 };
   let processing = { failures: 0, review: 0 };
   let processingError;
@@ -173,21 +188,24 @@ async function deliver(db, { config = configFromEnv(), request, sleep = ms => ne
     db.prepare("UPDATE telegram_parts SET status='uncertain',last_error='Sender stopped before acknowledgement' WHERE status='sending'").run();
     // Send direct notifications before any model request, including slow failures.
     for (const phase of [0, 1]) {
-      if (phase === 1 && !processingError) {
+      if (phase === 1 && !processingError && processAnnouncements) {
         try { processing = await announcements.prepare(db, { env, client: announcementClient, log }); }
         catch { processingError = new Error('Announcement pipeline configuration failed; direct notifications were delivered'); }
       }
+      if (phase === 1 && originals.enabled(env) && announcementMode !== 'paused' && processAnnouncements) originals.ensureCards(db);
       const notifications = db.prepare(`SELECT * FROM telegram_notifications WHERE delivered_at IS NULL
         AND kind ${phase === 0 ? 'IN' : 'NOT IN'} ('message','grade') ORDER BY rowid`).all();
       for (const notification of notifications) {
+        if (kinds && !kinds.includes(notification.kind)) continue;
         if ((notification.kind === 'announcement' && announcementMode !== 'raw') ||
-            (notification.kind === 'announcement_digest' && announcementMode !== 'llm')) {
+            (notification.kind === 'announcement_digest' && announcementMode !== 'llm') ||
+            (notification.kind === 'announcement_originals_available' && announcementMode === 'paused')) {
           log(`Legacy announcement held for review: ${notification.id}`);
           if (announcementMode === 'llm' && notification.kind === 'announcement') blocked++;
           continue;
         }
         db.transaction(() => {
-          const parts = splitText(notification.text);
+          const parts = notification.kind === 'announcement_originals' ? originals.splitDocuments(notification.text) : splitText(notification.text);
           const insert = db.prepare('INSERT OR IGNORE INTO telegram_parts (notification_id,part_index,chat_id,text) VALUES (?,?,?,?)');
           parts.forEach((text, index) => insert.run(notification.id, index, String(config.chatId), text));
         })();
@@ -208,7 +226,15 @@ async function deliver(db, { config = configFromEnv(), request, sleep = ms => ne
             db.prepare("UPDATE telegram_parts SET status='sending',last_error=NULL WHERE notification_id=? AND part_index=?").run(notification.id, part.part_index);
             let result;
             try {
-              result = await api('sendMessage', { chat_id: config.chatId, text: part.text, link_preview_options: { is_disabled: true } });
+              if (notification.kind === 'announcement_originals') {
+                result = await api('sendDocument', { chat_id: config.chatId, documentText: part.text,
+                  filename: `librus-announcements-${notification.source_id.slice(0, 12)}-${part.part_index + 1}.txt`,
+                  caption: parts.length > 1 ? `Оригиналы объявлений · часть ${part.part_index + 1}/${parts.length}` : 'Оригиналы объявлений этой проверки' });
+              } else {
+                result = await api('sendMessage', { chat_id: config.chatId, text: part.text,
+                  link_preview_options: { is_disabled: true },
+                  ...(part.part_index === parts.length - 1 ? { reply_markup: originals.keyboard(db, notification.id) } : {}) });
+              }
             } catch (error) {
               const uncertain = error.uncertain !== false && !error.rateLimited;
               db.prepare('UPDATE telegram_parts SET status=?,retry_at=?,last_error=? WHERE notification_id=? AND part_index=?').run(

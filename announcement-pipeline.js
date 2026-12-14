@@ -3,6 +3,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const llm = require('./llm');
+const originals = require('./originals');
+const botSettings = require('./bot-settings');
 
 const string = (maxLength = 2000) => ({ type: 'string', maxLength });
 const strings = (maxItems = 30) => ({ type: 'array', items: string(), maxItems });
@@ -20,6 +22,8 @@ const schemas = {
 
 function initialize(db) {
   llm.initialize(db);
+  originals.initialize(db);
+  botSettings.initialize(db);
   db.exec(`
     CREATE TABLE IF NOT EXISTS announcement_jobs (
       source_id TEXT PRIMARY KEY, source_json TEXT NOT NULL, source_hash TEXT NOT NULL,
@@ -241,12 +245,18 @@ function queueDigest(db) {
       db.prepare('INSERT INTO announcement_digest_sources (digest_id,source_id) VALUES (?,?)').run(id, item.source_id);
       db.prepare("UPDATE announcement_jobs SET status='queued',digest_id=?,updated_at=datetime('now') WHERE source_id=?").run(id, item.source_id);
     }
+    originals.bindForSources(db, id, items.map(item => item.source_id));
     return id;
   })();
 }
 
-async function prepare(db, { env = process.env, client, log = () => {} } = {}) {
+async function prepare(db, { env = process.env, client, log = () => {}, backendOverride } = {}) {
   initialize(db);
+  env = botSettings.effectiveEnv(db, env);
+  if (backendOverride !== undefined) {
+    if (!['auto','local','cloud'].includes(backendOverride)) throw new Error('Invalid explicit backend');
+    env.SUMMARY_BACKEND = backendOverride;
+  }
   if (mode(env) !== 'llm') return { failures: 0, review: 0 };
   const ctx = context(env);
   // Convert legacy, wholly unsent announcements. Never rewrite a partial send.
