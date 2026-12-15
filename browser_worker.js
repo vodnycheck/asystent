@@ -7,6 +7,7 @@ const Database = require('better-sqlite3');
 const puppeteerExtra = require('puppeteer-extra');
 const StealthPlugin = require('puppeteer-extra-plugin-stealth');
 const telegram = require('./telegram');
+const loadTime = require('./load-time');
 puppeteerExtra.use(StealthPlugin());
 
 // --- Config ---
@@ -89,15 +90,15 @@ const stmts = {
   msgExists: db.prepare('SELECT 1 FROM messages WHERE id = ?'),
   msgBodyById: db.prepare('SELECT body, link FROM messages WHERE id = ?'),
   msgUpdateBody: db.prepare("UPDATE messages SET body = ?, link = ? WHERE id = ? AND (body = '' OR body IS NULL)"),
-  msgInsert: db.prepare('INSERT OR IGNORE INTO messages (id, date, subject, sender, snippet, body, link, delivered) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'),
+  msgInsert: db.prepare('INSERT OR IGNORE INTO messages (id, date, subject, sender, snippet, body, link, delivered, loaded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'),
   annExists: db.prepare('SELECT 1 FROM announcements WHERE id = ?'),
-  annInsert: db.prepare('INSERT OR IGNORE INTO announcements (id, title, date, author, summary, content, audience, link, delivered) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'),
+  annInsert: db.prepare('INSERT OR IGNORE INTO announcements (id, title, date, author, summary, content, audience, link, delivered, loaded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
   gradeById: db.prepare('SELECT fingerprint FROM grades WHERE id = ?'),
-  gradeUpsert: db.prepare(`INSERT INTO grades (id, user_id, subject_id, subject, values_json, fingerprint, delivered)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
+  gradeUpsert: db.prepare(`INSERT INTO grades (id, user_id, subject_id, subject, values_json, fingerprint, delivered, loaded_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET user_id = excluded.user_id, subject_id = excluded.subject_id,
       subject = excluded.subject, values_json = excluded.values_json, fingerprint = excluded.fingerprint,
-      observed_at = datetime('now'), delivered = excluded.delivered`),
+      observed_at = excluded.loaded_at, loaded_at = excluded.loaded_at, delivered = excluded.delivered`),
   undeliveredMessages: db.prepare('SELECT * FROM messages WHERE delivered = 0 ORDER BY date DESC'),
   undeliveredAnnouncements: db.prepare("SELECT * FROM announcements WHERE delivered = 0 AND NOT EXISTS (SELECT 1 FROM announcement_jobs WHERE source_id=announcements.id AND status='excluded') ORDER BY date DESC"),
   undeliveredGrades: db.prepare('SELECT * FROM grades WHERE delivered = 0 ORDER BY subject'),
@@ -527,9 +528,10 @@ async function main() {
     log(`Changed grade summaries: ${changedGrades.length}`);
 
     // 5. Insert new items into DB first (so they're available for undelivered query)
+    const loadedAt = loadTime.now();
     const insertAll = db.transaction(() => {
       for (const m of newMessages) {
-        stmts.msgInsert.run(m.id, m.date, m.subject, m.sender, m.snippet, m.body, m.link, isInitialBaseline ? 1 : 0);
+        stmts.msgInsert.run(m.id, m.date, m.subject, m.sender, m.snippet, m.body, m.link, isInitialBaseline ? 1 : 0, loadedAt);
       }
       for (const m of messages) {
         if (m.body && stmts.msgExists.get(m.id)) {
@@ -537,10 +539,10 @@ async function main() {
         }
       }
       for (const a of newAnnouncements) {
-        stmts.annInsert.run(a.id, a.title, a.date, a.author, a.summary, a.content, a.audience, a.link, isInitialBaseline ? 1 : 0);
+        stmts.annInsert.run(a.id, a.title, a.date, a.author, a.summary, a.content, a.audience, a.link, isInitialBaseline ? 1 : 0, loadedAt);
       }
       for (const g of changedGrades) {
-        stmts.gradeUpsert.run(g.id, g.userId, g.subjectId, g.subject, g.valuesJson, g.fingerprint, isInitialBaseline ? 1 : 0);
+        stmts.gradeUpsert.run(g.id, g.userId, g.subjectId, g.subject, g.valuesJson, g.fingerprint, isInitialBaseline ? 1 : 0, loadedAt);
       }
       if (!isInitialBaseline) {
         telegram.enqueue(db, { messages: newMessages, announcements: newAnnouncements, grades: changedGrades });

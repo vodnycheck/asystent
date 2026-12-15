@@ -3,9 +3,11 @@
 
 const path = require('path');
 const Database = require('better-sqlite3');
+const loadTime = require('./load-time');
 
 const DB_PATH = path.join(__dirname, 'librus.db');
 const db = new Database(DB_PATH);
+loadTime.initialize(db);
 
 // Ensure delivered column exists (migration also in browser_worker.js)
 try { db.exec('ALTER TABLE messages ADD COLUMN delivered INTEGER DEFAULT 0'); } catch { /* exists */ }
@@ -36,7 +38,7 @@ switch (command) {
   case 'messages': {
     const limit = parseInt(args[0]) || 5;
     const rows = db.prepare(
-      'SELECT id, date, sender, subject, body FROM messages ORDER BY date DESC LIMIT ?'
+      'SELECT id, date, sender, subject, body, loaded_at FROM messages ORDER BY date DESC LIMIT ?'
     ).all(limit);
     console.log(JSON.stringify(rows, null, 2));
     break;
@@ -47,7 +49,7 @@ switch (command) {
     if (!name) { console.error('Missing sender name'); process.exit(1); }
     const limit = parseInt(args[1]) || 5;
     const rows = db.prepare(
-      'SELECT id, date, sender, subject, body FROM messages WHERE sender LIKE ? ORDER BY date DESC LIMIT ?'
+      'SELECT id, date, sender, subject, body, loaded_at FROM messages WHERE sender LIKE ? ORDER BY date DESC LIMIT ?'
     ).all(`%${name}%`, limit);
     console.log(JSON.stringify(rows, null, 2));
     break;
@@ -64,7 +66,7 @@ switch (command) {
   case 'announcements': {
     const limit = parseInt(args[0]) || 5;
     const rows = db.prepare(
-      'SELECT id, date, author, title, substr(content, 1, 200) as content_preview FROM announcements ORDER BY date DESC LIMIT ?'
+      'SELECT id, date, author, title, loaded_at, substr(content, 1, 200) as content_preview FROM announcements ORDER BY date DESC LIMIT ?'
     ).all(limit);
     console.log(JSON.stringify(rows, null, 2));
     break;
@@ -75,7 +77,7 @@ switch (command) {
     if (!q) { console.error('Missing search query'); process.exit(1); }
     const limit = parseInt(args[1]) || 10;
     const rows = db.prepare(
-      'SELECT id, date, author, title, substr(content, 1, 200) as content_preview FROM announcements WHERE title LIKE ? OR content LIKE ? ORDER BY date DESC LIMIT ?'
+      'SELECT id, date, author, title, loaded_at, substr(content, 1, 200) as content_preview FROM announcements WHERE title LIKE ? OR content LIKE ? ORDER BY date DESC LIMIT ?'
     ).all(`%${q}%`, `%${q}%`, limit);
     console.log(JSON.stringify(rows, null, 2));
     break;
@@ -92,7 +94,7 @@ switch (command) {
   case 'grades': {
     const limit = parseInt(args[0]) || 20;
     const rows = db.prepare(
-      'SELECT id, subject, values_json, observed_at FROM grades ORDER BY observed_at DESC, subject LIMIT ?'
+      'SELECT id, subject, values_json, observed_at, loaded_at FROM grades ORDER BY observed_at DESC, subject LIMIT ?'
     ).all(limit).map(({ values_json, ...row }) => ({ ...row, values: JSON.parse(values_json) }));
     console.log(JSON.stringify(rows, null, 2));
     break;

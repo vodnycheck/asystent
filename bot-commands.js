@@ -3,11 +3,12 @@
 const crypto = require('node:crypto');
 const settings = require('./bot-settings');
 const originals = require('./originals');
+const loadTime = require('./load-time');
 
 const menu = [
   { command: 'help', description: 'Команды и возможности бота' },
   { command: 'model', description: 'Выбранная модель: local, openrouter, auto' },
-  { command: 'originals', description: 'Оригиналы объявлений последней проверки' },
+  { command: 'originals', description: 'Оригиналы: последняя проверка или YYYY-MM-DD' },
 ];
 
 function modelText(db, config, env, changed = false) {
@@ -27,7 +28,8 @@ function helpText() {
     '/model local — только локальная модель, включая проверку', '/model openrouter — обработка через OpenRouter',
     '/model auto — локальная обработка с настроенной облачной проверкой и резервом',
     '/model default — вернуть режим из локального env-файла',
-    '/originals — TXT с оригиналами всех новых объявлений последней проверки, включая отфильтрованные', '',
+    '/originals — TXT с оригиналами всех новых объявлений последней проверки, включая отфильтрованные',
+    '/originals YYYY-MM-DD — все оригиналы за дату загрузки, например /originals 2026-12-14 (время Варшавы)', '',
     'Выбранный режим сохраняется после перезапуска. Сообщения и оценки приходят без LLM обработки.',
     'На дайджесте также есть кнопка «Загрузить оригиналы объявлений». Если все объявления отфильтрованы, кнопка приходит отдельно.',
     'Бот работает, когда компьютер включён и подключён к сети.'].join('\n');
@@ -56,12 +58,18 @@ function acceptUpdate(db, update, { config, env = process.env, stateKey = 'defau
         text = modelText(db, config, env, true);
       } else text = 'Используй /model local, /model openrouter, /model auto или /model default.';
     } else if (command === 'originals') {
-      const collection = db.prepare('SELECT id FROM announcement_collections ORDER BY created_at DESC,rowid DESC LIMIT 1').get();
-      if (!collection) text = 'Пока нет сохранённой проверки с новыми объявлениями.';
+      const collection = argument ? null : db.prepare('SELECT id FROM announcement_collections ORDER BY created_at DESC,rowid DESC LIMIT 1').get();
+      if (argument && !loadTime.validDate(argument)) text = 'Укажи дату загрузки в формате YYYY-MM-DD: /originals 2026-12-14. Часовой пояс — Europe/Warsaw.';
+      else if (!argument && !collection) text = 'Пока нет сохранённой проверки с новыми объявлениями.';
       else {
-        const pending = db.prepare("SELECT id FROM telegram_notifications WHERE kind='announcement_originals' AND source_id=? AND delivered_at IS NULL LIMIT 1").get(collection.id);
+        const exportId = argument ? `date:${argument}` : collection.id;
+        const pending = db.prepare("SELECT id FROM telegram_notifications WHERE kind='announcement_originals' AND source_id=? AND delivered_at IS NULL LIMIT 1").get(exportId);
         if (pending) text = 'Запрос оригиналов уже принят. При неопределённом результате отправки потребуется проверка доставки.';
-        else { text = originals.exportText(db, collection.id); kind = 'announcement_originals'; sourceId = collection.id; }
+        else {
+          const document = argument ? originals.exportDateText(db, argument) : originals.exportText(db, collection.id);
+          if (document) { text = document; kind = 'announcement_originals'; sourceId = exportId; }
+          else text = `За дату загрузки ${argument} (Europe/Warsaw) объявлений нет.`;
+        }
       }
     } else text = helpText();
     db.prepare('INSERT OR IGNORE INTO telegram_notifications(id,kind,source_id,text) VALUES (?,?,?,?)').run(notificationId, kind, sourceId, text);

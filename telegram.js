@@ -3,9 +3,11 @@
 const crypto = require('node:crypto');
 const announcements = require('./announcement-pipeline');
 const originals = require('./originals');
+const loadTime = require('./load-time');
 
 function initialize(db) {
   db.pragma('busy_timeout = 5000');
+  loadTime.initialize(db);
   db.exec(`
     CREATE TABLE IF NOT EXISTS telegram_notifications (
       id TEXT PRIMARY KEY, kind TEXT NOT NULL, source_id TEXT NOT NULL,
@@ -60,6 +62,7 @@ function splitText(text) {
 }
 
 function enqueue(db, changes, { backfill = false, env = process.env } = {}) {
+  changes = loadTime.stampChanges(db, changes);
   if (originals.enabled(env)) originals.capture(db, changes.announcements);
   const insert = db.prepare('INSERT OR IGNORE INTO telegram_notifications (id,kind,source_id,fingerprint,text) VALUES (?,?,?,?,?)');
   let added = 0;
@@ -228,8 +231,9 @@ async function deliver(db, { config = configFromEnv(), request, sleep = ms => ne
             try {
               if (notification.kind === 'announcement_originals') {
                 result = await api('sendDocument', { chat_id: config.chatId, documentText: part.text,
-                  filename: `librus-announcements-${notification.source_id.slice(0, 12)}-${part.part_index + 1}.txt`,
-                  caption: parts.length > 1 ? `Оригиналы объявлений · часть ${part.part_index + 1}/${parts.length}` : 'Оригиналы объявлений этой проверки' });
+                  filename: `librus-announcements-${notification.source_id.startsWith('date:') ? notification.source_id.slice(5) : notification.source_id.slice(0, 12)}-${part.part_index + 1}.txt`,
+                  caption: parts.length > 1 ? `Оригиналы объявлений · часть ${part.part_index + 1}/${parts.length}` :
+                    notification.source_id.startsWith('date:') ? `Оригиналы объявлений за ${notification.source_id.slice(5)}` : 'Оригиналы объявлений этой проверки' });
               } else {
                 result = await api('sendMessage', { chat_id: config.chatId, text: part.text,
                   link_preview_options: { is_disabled: true },

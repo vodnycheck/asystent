@@ -1,6 +1,7 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const loadTime = require('./load-time');
 const PREFIX = 'librus_originals:';
 
 function initialize(db) {
@@ -35,7 +36,7 @@ function capture(db, items, { createdAt } = {}) {
     const groups = new Map();
     for (const item of items || []) {
       if (db.prepare('SELECT 1 FROM announcement_collection_sources WHERE source_id=?').get(item.id)) continue;
-      const stamp = item.scraped_at || createdAt || '';
+      const stamp = loadTime.normalizeTimestamp(item.loaded_at || item.scraped_at || createdAt) || '';
       if (!groups.has(stamp)) groups.set(stamp, new Map());
       groups.get(stamp).set(item.id, item);
     }
@@ -96,10 +97,49 @@ function exportText(db, collectionId) {
   const items = db.prepare('SELECT source_json FROM announcement_collection_sources WHERE collection_id=? ORDER BY rowid').all(collectionId)
     .map(row => JSON.parse(row.source_json));
   if (!items.length) throw new Error('Announcement collection is empty');
-  return [`Librus — оригиналы объявлений\nПроверка: ${timestamp(collection.created_at)}\nВсего: ${items.length}`,
-    ...items.map((item, index) => [`========== ${index + 1}/${items.length} ==========`, `Tytuł: ${item.title || '—'}`,
-      `Data: ${item.date || '—'}`, `Autor: ${item.author || '—'}`, `Adresaci: ${item.audience || '—'}`, `Link: ${item.link || '—'}`, '',
-      item.content || item.summary || '[В сохранённой записи нет текста объявления.]'].join('\n'))].join('\n\n');
+  return renderExport(`Проверка: ${timestamp(collection.created_at)}`, items.map(item => ({ ...item,
+    loaded_at: item.loaded_at || item.scraped_at || collection.created_at })));
+}
+
+function renderExport(label, items) {
+  return [`Librus — оригиналы объявлений\n${label}\nЧасовой пояс: ${loadTime.TIME_ZONE}\nВсего: ${items.length}`,
+    ...items.map((item, index) => {
+      const stamp = loadTime.normalizeTimestamp(item.loaded_at);
+      return [`========== ${index + 1}/${items.length} ==========`, `Tytuł: ${item.title || '—'}`,
+        `Data: ${item.date || '—'}`, `Data pobrania: ${stamp ? `${timestamp(stamp)} (${loadTime.TIME_ZONE}); ${stamp} UTC` : 'nieznana'}`,
+        `Autor: ${item.author || '—'}`, `Adresaci: ${item.audience || '—'}`, `Link: ${item.link || '—'}`, '',
+        item.content || item.summary || '[В сохранённой записи нет текста объявления.]'].join('\n');
+    })].join('\n\n');
+}
+
+function exportDateText(db, date) {
+  if (!loadTime.validDate(date)) throw new Error('Invalid load date; use YYYY-MM-DD');
+  loadTime.initialize(db);
+  const items = new Map();
+  const hasSources = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='announcements'").get();
+  if (hasSources) {
+    // The wider indexed UTC window includes either Warsaw DST offset. The final
+    // calendar-day comparison is always explicit, independent of host timezone.
+    const rows = db.prepare(`SELECT a.*,s.source_json FROM announcements a LEFT JOIN announcement_collection_sources s ON s.source_id=a.id
+      WHERE a.loaded_at >= datetime(?,'-1 day') AND a.loaded_at < datetime(?,'+2 days') ORDER BY a.loaded_at,a.id`).all(date, date);
+    for (const row of rows) {
+      if (loadTime.dateInWarsaw(row.loaded_at) !== date) continue;
+      const { source_json, ...source } = row;
+      items.set(source.id, { ...(source_json ? JSON.parse(source_json) : source), loaded_at: source.loaded_at });
+    }
+  }
+  // Keep archived snapshots exportable even if a source row was later removed.
+  for (const row of db.prepare(`SELECT s.source_id,s.source_json,c.created_at FROM announcement_collection_sources s
+    JOIN announcement_collections c ON c.id=s.collection_id
+    ${hasSources ? 'LEFT JOIN announcements a ON a.id=s.source_id WHERE a.id IS NULL' : ''}`).all()) {
+    if (items.has(row.source_id)) continue;
+    const source = JSON.parse(row.source_json);
+    const stamp = loadTime.normalizeTimestamp(source.loaded_at || source.scraped_at || row.created_at);
+    if (loadTime.dateInWarsaw(stamp) === date) items.set(row.source_id, { ...source, loaded_at: stamp });
+  }
+  if (!items.size) return null;
+  const sorted = [...items.values()].sort((a, b) => a.loaded_at.localeCompare(b.loaded_at) || a.id.localeCompare(b.id));
+  return renderExport(`Дата загрузки: ${date}`, sorted);
 }
 
 function splitDocuments(text, limit = 8 * 1024 * 1024) {
@@ -147,4 +187,4 @@ function acceptUpdate(db, update, { config, stateKey = 'default' }) {
   })();
 }
 
-module.exports = { initialize, enabled, capture, bindForSources, keyboard, ensureCards, exportText, splitDocuments, nextOffset, acceptUpdate };
+module.exports = { initialize, enabled, capture, bindForSources, keyboard, ensureCards, exportText, exportDateText, splitDocuments, nextOffset, acceptUpdate };
