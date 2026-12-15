@@ -67,6 +67,9 @@ def main():
         return
     if os.geteuid() != 0:
         raise SystemExit("Installation requires root. Use sudo or pkexec with --install.")
+    for executable in ["/usr/bin/systemd-inhibit", "/usr/sbin/runuser"]:
+        if not os.access(executable, os.X_OK):
+            raise SystemExit(f"Required system executable is unavailable: {executable}")
     with tempfile.TemporaryDirectory(prefix="librus-systemd-") as temporary:
         for name, content in files.items():
             candidate = Path(temporary) / name

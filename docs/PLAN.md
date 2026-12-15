@@ -90,6 +90,14 @@ The older scheduled-job backup requested Russian translation of private messages
 - [x] Replace cron with a system timer at 15:40 Europe/Warsaw on weekdays, with wake from suspend and catch-up after power-off.
 - [ ] Observe a scheduled run that wakes the laptop from actual suspend; the timer is installed with `WakeSystem=true` and `Persistent=true`.
 
+### Scheduled-run incident: 2026-12-15
+
+The 15:40 timer fired, but the service failed before starting the scraper. `systemd-inhibit` ran as the checkout owner and logind required interactive authentication for the requested sleep/lid inhibitor. Attempts at 15:42 and 15:44 failed the same way, after which the retry limit stopped further attempts. No school records were collected by those attempts, so Telegram had no new notification jobs.
+
+The service template now runs only the system-owned inhibitor with system privileges, then executes `runuser` to drop to the checkout owner before opening project scripts, credentials, the database or Chromium. The installer checks both executable paths. The wake timer and retry policy are unchanged. The rendered units passed `systemd-analyze verify`. Installation and a real service run are required before considering the background execution fix operational.
+
+Seven new offline checks verify the rendered privilege-drop chain, private umask, unchanged wake/calendar/retry configuration, absence of root-loaded project credentials, rejection of a root scraper owner and shell syntax. The full offline suite passes 119 tests. A manually started catch-up collection saved three new announcements, with no new messages or changed grade snapshots; classification and delivery are tracked separately in the database.
+
 ## Latest verification
 
 - A clean baseline run saved 10 private messages with full text, 155 announcements with content, and 14 grade snapshots in an isolated local database.

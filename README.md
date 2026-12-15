@@ -89,6 +89,8 @@ The installer renders the unit files from `systemd/`, verifies them, and enables
 
 The service inhibits sleep and lid-triggered suspension while it runs, waits up to 90 seconds for NetworkManager after wake, and makes up to three attempts within 30 minutes on failure. After it exits, normal desktop sleep policy applies; the timer does not force the laptop back to sleep. A catch-up run can occur on a weekend if a weekday run was missed.
 
+The system-owned `systemd-inhibit` wrapper acquires the sleep lock with system privileges, then `runuser` drops to the checkout owner before opening `cron.sh`, credentials or the database. A background service cannot rely on interactive desktop authorization for an inhibitor. The scraper and browser run as the ordinary user. See the [command privilege prefixes](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html#Command%20lines) and [inhibitor documentation](https://www.freedesktop.org/software/systemd/man/latest/systemd-inhibit.html).
+
 The existing `cron.sh` wrapper sets the working directory and Node.js path, prevents overlapping runs with `flock`, and limits each collection attempt, including delivery, to 15 minutes. It writes output to the ignored local `cron.log`; scraper and delivery diagnostics remain in `run.log`. Changes remain queued until delivery is confirmed. Keep both logs private because output can contain school data.
 
 Inspect the schedule and last service result:

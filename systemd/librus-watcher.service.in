@@ -10,7 +10,9 @@ Type=oneshot
 User=@RUN_USER@
 WorkingDirectory=@PROJECT_DIR@
 UMask=0077
-ExecStart=/usr/bin/systemd-inhibit --what=sleep:handle-lid-switch --mode=block --who=LibrusWatcher "--why=Finish scheduled school data collection" /bin/bash "@PROJECT_DIR@/cron.sh" --force
+# Only the system-owned inhibitor runs with privilege. Drop to the checkout
+# owner before opening any project script, environment file or school database.
+ExecStart=+/usr/bin/systemd-inhibit --what=sleep:handle-lid-switch --mode=block --who=LibrusWatcher "--why=Finish scheduled school data collection" /usr/sbin/runuser --user @RUN_USER@ -- /bin/bash "@PROJECT_DIR@/cron.sh" --force
 TimeoutStartSec=18min
 Restart=on-failure
 RestartSec=2min
