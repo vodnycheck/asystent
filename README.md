@@ -38,6 +38,7 @@ Private messages retain their original sender, date, subject and full text. Grad
 - `/model local`, `/model openrouter`, `/model auto`: save the selected mode in SQLite for subsequent processing runs. `local` keeps every stage local. `auto` can use OpenRouter according to the configured verification and fallback rules.
 - `/model default`: remove the saved preference and use `SUMMARY_BACKEND` from the environment file again.
 - `/originals`: download original announcements from the latest saved check containing new announcements.
+- `/originals YYYY-MM-DD`: download all original announcements loaded on that calendar date in Europe/Warsaw, across all checks and including filtered and historical baseline records. For example: `/originals 2026-12-14`.
 
 The saved mode survives restarts and takes precedence over the environment default. An explicit CLI `--backend` takes precedence for that invocation. In-progress processing keeps its existing configuration. Only settings are remembered; this feature does not create conversational LLM memory.
 
@@ -111,6 +112,8 @@ node query.js announcements 10
 ```
 
 The database contains message and announcement records plus the most recent grade snapshot per subject. The worker uses database transactions and stable identifiers to make repeat runs idempotent. Treat the database and exported output as sensitive school data.
+
+Every collected message, announcement and grade snapshot has a UTC `loaded_at` timestamp, separate from the date published by Librus. Messages and announcements retain their first load time; a changed grade snapshot gets the time of its new version. A check uses one timestamp for all records it saves. Existing timestamps are migrated from `scraped_at` or `observed_at` without changing content or delivery state. Date-based originals use Warsaw calendar days, including daylight saving time. See [Telegram operations](docs/TELEGRAM.md#load-dates-and-daily-exports).
 
 ## Development status
 

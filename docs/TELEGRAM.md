@@ -13,6 +13,7 @@ The listener accepts commands only from the configured owner in the configured p
 | `/model auto` | Routing follows local limits, cloud fallback and configured verification |
 | `/model default` | Delete the saved override and use the environment default |
 | `/originals` | Download the latest saved check containing new announcements |
+| `/originals YYYY-MM-DD` | Download every announcement loaded on the specified Warsaw calendar day |
 
 `bot_preferences` stores the selected backend per owner chat. Preferences survive service and computer restarts. They contain no bot token, password or conversation history. The effective precedence is: explicit CLI `--backend`, saved chat preference, `SUMMARY_BACKEND`, then `auto`. Model names, provider credentials and verification policy remain in the private environment file. A preference applies when the next processing run starts; it does not rewrite queued digests, interrupt inference or resend history. Private messages and grades remain outside LLM processing.
 
@@ -32,6 +33,24 @@ bash telegram.sh deliver-replies
 ```
 
 This activation command can only reconstruct the latest batch represented by the existing `scraped_at` timestamps. Older checks are not retroactively reconstructed. Future new announcements are captured automatically in the same transaction as their notification jobs.
+
+## Load dates and daily exports
+
+Every message, announcement and current grade snapshot has a `loaded_at` timestamp in UTC (`YYYY-MM-DD HH:mm:ss`). It records when the collected entity was saved locally, independently of its publication date or Telegram delivery time. A successful collection uses one timestamp for all records it saves. Repeated unchanged scrapes retain the original timestamp. Messages and announcements keep their first load time; when a grade subject snapshot changes, its replacement gets a new load time. Queued grade changes keep their existing immutable notification text and creation timestamps.
+
+Existing message and announcement dates are recovered from `scraped_at`; grade snapshot dates are recovered from `observed_at`. Migration only fills missing load timestamps from valid known values. It does not label old data as newly loaded, alter source content or acknowledge delivery. If an imported historical record has no usable timestamp, its date remains unknown rather than being fabricated. Newly inserted entities always receive a load timestamp, including older importers that omit the new column.
+
+Example:
+
+```text
+/originals 2026-12-14
+```
+
+This command exports every stored announcement loaded during that day in **Europe/Warsaw**, from midnight inclusive to the next midnight exclusive. UTC storage and the host's timezone do not change the result. Summer and winter time are handled explicitly. The date must be a real calendar date in `YYYY-MM-DD` form; invalid dates return usage, and an empty day returns a short no-results reply. The date is not the announcement's publication date.
+
+Daily exports combine all checks on the requested day and include excluded, held, delivered and baseline announcements. They also work for records stored before original-download collections were introduced. Existing immutable snapshots supply original text when available; older records use the saved source text. Archived snapshots remain exportable if their source row was removed. Every item includes a separate `Data pobrania` field showing Warsaw time and its UTC timestamp. The file name contains the complete requested date.
+
+Requesting a day does not scrape Librus, call an LLM, create historical availability cards or change notification acknowledgements. A pending export of the same day is reused; uncertain uploads still require manual review. After a successful export, another explicit request may download a fresh copy. The no-argument `/originals` command and existing buttons retain their per-check scope.
 
 ## Listener service
 
