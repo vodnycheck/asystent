@@ -98,6 +98,8 @@ The service template now runs only the system-owned inhibitor with system privil
 
 Seven new offline checks verify the rendered privilege-drop chain, private umask, unchanged wake/calendar/retry configuration, absence of root-loaded project credentials, rejection of a root scraper owner and shell syntax. The full offline suite passes 119 tests. A manually started catch-up collection saved three new announcements, with no new messages or changed grade snapshots; classification and delivery are tracked separately in the database.
 
+The manual catch-up completed successfully at 17:26 Europe/Warsaw. One announcement was excluded and two were retained for audience review, so no Russian digest was generated. The availability card for all three originals was confirmed delivered; the notification queue contained no pending or uncertain parts. Installing the corrected system unit still requires desktop administrator authentication.
+
 ## Latest verification
 
 - A clean baseline run saved 10 private messages with full text, 155 announcements with content, and 14 grade snapshots in an isolated local database.
