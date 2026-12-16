@@ -5,7 +5,7 @@ const path = require('path');
 const Database = require('better-sqlite3');
 const loadTime = require('./load-time');
 
-const DB_PATH = path.join(__dirname, 'librus.db');
+const DB_PATH = process.env.LIBRUS_DB_PATH || path.join(__dirname, 'librus.db');
 const db = new Database(DB_PATH);
 loadTime.initialize(db);
 

@@ -1,0 +1,54 @@
+name: librus-watcher
+
+x-runtime: &runtime
+  image: librus-watcher:local
+  build:
+    context: .
+    dockerfile: Dockerfile
+  user: "${LIBRUS_UID:-1000}:${LIBRUS_GID:-1000}"
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  shm_size: 256mb
+  tmpfs:
+    - /tmp:rw,nosuid,nodev,size=512m,mode=1777
+  environment:
+    TZ: Europe/Warsaw
+  volumes:
+    - type: bind
+      source: ${LIBRUS_DATA_DIR:-./docker-data}
+      target: /data
+      bind:
+        create_host_path: false
+  secrets:
+    - credentials
+  extra_hosts:
+    - host.docker.internal:host-gateway
+  stop_grace_period: 90s
+  logging:
+    driver: local
+    options:
+      max-size: 5m
+      max-file: "2"
+
+services:
+  bot:
+    <<: *runtime
+    command: [bot]
+    restart: unless-stopped
+    healthcheck:
+      test: [CMD, node, -e, "require('node:fs').accessSync('/tmp/librus/listener.ready')"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+  collector:
+    <<: *runtime
+    command: [collect]
+    profiles: [jobs]
+    restart: "no"
+
+secrets:
+  credentials:
+    file: ${LIBRUS_ENV_FILE:-./.env}

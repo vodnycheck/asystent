@@ -2,6 +2,7 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const fs = require('node:fs');
 const path = require('node:path');
 const Database = require('better-sqlite3');
 const telegram = require('./telegram');
@@ -31,6 +32,8 @@ async function pollOnce(db, { config, api, env = process.env, stateKey = 'defaul
 
 async function main() {
   const env = process.env;
+  const readyFile = env.LIBRUS_READY_FILE;
+  if (readyFile) fs.rmSync(readyFile, { force: true });
   const config = telegram.configFromEnv(env);
   if (!config) { console.log('Telegram listener disabled'); return; }
   if (!/^[1-9]\d*$/.test(config.chatId)) throw new Error('Telegram listener requires a private owner chat');
@@ -60,6 +63,7 @@ async function main() {
     if (chat.type !== 'private' || String(chat.id) !== config.chatId) throw new Error('Telegram owner chat verification failed');
     await api('setMyCommands', { commands: commands.menu, scope: { type: 'chat', chat_id: config.chatId } });
     const stateKey = crypto.createHash('sha256').update(config.token).digest('hex');
+    if (readyFile) fs.writeFileSync(readyFile, 'ready\n', { mode: 0o600 });
     console.log('Telegram command and original-document listener started');
     while (!stopping) {
       try { await pollOnce(db, { config, api, env, stateKey, username: bot.username, log: text => console.log(text) }); }
@@ -68,6 +72,7 @@ async function main() {
     }
     if (lostLease) throw new Error('Telegram listener lease lost');
   } finally {
+    if (readyFile) fs.rmSync(readyFile, { force: true });
     clearInterval(heartbeat);
     process.off('SIGTERM', stop); process.off('SIGINT', stop);
     db.prepare('DELETE FROM telegram_receiver_lock WHERE id=1 AND owner=?').run(owner);

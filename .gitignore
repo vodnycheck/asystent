@@ -12,6 +12,10 @@ cron.log
 .telegram-listener.lock
 debug-*.png
 reviews/
+docker-data/
+.docker.env
 *.sqlite
 *.sqlite3
 .DS_Store
+__pycache__/
+*.pyc

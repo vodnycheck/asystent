@@ -1,0 +1,20 @@
+[Unit]
+Description=Collect Librus school data in Docker
+Requires=docker.service
+Wants=network-online.target
+After=docker.service network-online.target
+StartLimitIntervalSec=30min
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+User=@RUN_USER@
+WorkingDirectory=@PROJECT_DIR@
+UMask=0077
+# Privilege is used only for the host sleep inhibitor; Docker's client and the
+# container process run under the checkout owner's identity.
+ExecStart=+/usr/bin/systemd-inhibit --what=sleep:handle-lid-switch --mode=block --who=LibrusWatcher "--why=Finish scheduled school data collection" /usr/sbin/runuser --user @RUN_USER@ -- /bin/bash "@PROJECT_DIR@/docker-collect.sh"
+TimeoutStartSec=18min
+TimeoutStopSec=90s
+Restart=on-failure
+RestartSec=2min

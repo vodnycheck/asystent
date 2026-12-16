@@ -1,0 +1,19 @@
+[Unit]
+Description=Librus Telegram Docker container
+Requires=docker.service
+Wants=network-online.target
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=true
+User=@RUN_USER@
+WorkingDirectory=@PROJECT_DIR@
+UMask=0077
+ExecStart=/bin/bash "@PROJECT_DIR@/docker-compose.sh" up --detach --wait --wait-timeout 120 --no-build bot
+ExecStop=/bin/bash "@PROJECT_DIR@/docker-compose.sh" stop bot
+TimeoutStartSec=150s
+TimeoutStopSec=120s
+
+[Install]
+WantedBy=multi-user.target

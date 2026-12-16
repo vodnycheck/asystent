@@ -1,0 +1,25 @@
+# Deny by default: credentials, school data, backups, Git, and logs never enter
+# the build context, even when a new private file is created in the checkout.
+**
+!Dockerfile
+!.dockerignore
+!package.json
+!package-lock.json
+!browser_worker.js
+!query.js
+!telegram.js
+!telegram-cli.js
+!bot-runtime.js
+!bot-commands.js
+!bot-settings.js
+!originals.js
+!load-time.js
+!announcement-pipeline.js
+!llm.js
+!llm-cli.js
+!config/
+!config/announcement-policy.pl.json
+!prompts/
+!prompts/*.pl.txt
+!docker/
+!docker/entrypoint.sh

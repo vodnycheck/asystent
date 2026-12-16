@@ -44,14 +44,15 @@ async function main() {
       if (!sources.length) throw new Error('No matching announcements');
       const output = { profile: ctx.profile, policyVersion: ctx.policy.version, recipe: ctx.recipe, results: [] };
       const runId = llm.hash(['preview', ctx.recipe, sources]);
-      fs.mkdirSync(path.join(__dirname, 'reviews'), { recursive: true, mode: 0o700 });
+      const reviewDirectory = env.LIBRUS_REVIEW_DIR || path.join(__dirname, 'reviews');
+      fs.mkdirSync(reviewDirectory, { recursive: true, mode: 0o700 });
       for (const source of sources) {
         const result = await pipeline.analyze(db, source, { ...clients, runId, ctx });
         output.results.push({ source, ...result });
-        fs.writeFileSync(path.join(__dirname, 'reviews/announcement-preview.json'), JSON.stringify(output, null, 2), { mode: 0o600 });
+        fs.writeFileSync(path.join(reviewDirectory, 'announcement-preview.json'), JSON.stringify(output, null, 2), { mode: 0o600 });
         console.log(JSON.stringify({ id: source.id, status: result.status, decision: result.decision.decision }));
       }
-      console.log('Saved private preview to reviews/announcement-preview.json. Nothing queued or sent.');
+      console.log('Saved private announcement-preview.json in the configured review directory. Nothing queued or sent.');
     } else if (command === 'process') {
       if (pipeline.mode(env) !== 'llm') throw new Error('Set ANNOUNCEMENT_MODE=llm to process pending announcements');
       telegram.backfill(db);
