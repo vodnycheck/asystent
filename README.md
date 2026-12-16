@@ -5,6 +5,7 @@ LibrusWatcher signs in to Librus Synergia, collects grades, private messages, an
 ## Requirements
 
 - For Docker deployment: Docker Engine, Compose and Python 3; see [Docker operations](docs/DOCKER.md). The bot and collector use one shared private SQLite directory. The host retains the weekday wake timer.
+
 For native deployment only:
 
 - Node.js 22 or a compatible version
@@ -108,6 +109,8 @@ systemctl status librus-watcher.service
 The system units are installed in `/etc/systemd/system/`. Changing `systemd/` files in the repository requires reinstalling them. See the [systemd timer reference](https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html) for wake and catch-up behavior.
 
 ## Data inspection
+
+For Docker, inspect the shared live database with `bash docker-compose.sh run --rm --no-deps collector query stats` (replace `stats` with the desired query). Do not inspect the old top-level database after migration. The direct Node examples below are for native deployment; `LIBRUS_DB_PATH` must be loaded into that process when using a custom state directory.
 
 Use `node query.js` without arguments to see the available commands. For example:
 
