@@ -54,6 +54,8 @@ Requesting a day does not scrape Librus, call an LLM, create historical availabi
 
 ## Listener service
 
+For Docker installations, use [Docker operations](DOCKER.md). The same `librus-telegram.service` controls a Compose container instead of the native process. The commands below describe a native installation; do not reinstall the native unit over a working Docker deployment.
+
 ```sh
 sudo python3 scripts/install-telegram-listener.py --user "$USER" --install
 systemctl status librus-telegram.service

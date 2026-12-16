@@ -21,10 +21,25 @@ test('Docker: image build only copies reviewed source, uses Chromium and a non-r
   assert.doesNotMatch(dockerfile, /COPY\s+\.\s|COPY.*(?:\.env|\.db|reviews|\.git)\b/);
   const ignore = read('.dockerignore').split('\n').filter(line => line && !line.startsWith('#'));
   assert.equal(ignore[0], '**');
-  assert.ok(ignore.slice(1).every(line => line.startsWith('!')));
+  // Re-including a directory also re-includes its descendants in Docker.
+  // Deny descendants again before admitting individual reviewed files.
+  for (const directory of ['config', 'prompts', 'docker']) {
+    const allowDirectory = ignore.indexOf('!' + directory + '/');
+    const denyDescendants = ignore.indexOf(directory + '/**');
+    assert.ok(allowDirectory > 0 && denyDescendants === allowDirectory + 1,
+      directory + ' must not recursively admit future private files');
+    const allowedFiles = ignore.filter(line => line.startsWith('!' + directory + '/') && line !== '!' + directory + '/');
+    assert.ok(allowedFiles.length > 0);
+    for (const file of allowedFiles) {
+      assert.ok(ignore.indexOf(file) > denyDescendants);
+      assert.doesNotMatch(file, /[*?]/, 'Source includes must use exact file names');
+    }
+  }
   assert.ok(!ignore.some(line => /!.*(?:\.env|\.db|reviews|logs|node_modules|\.git)(?:$|\/)/.test(line)));
   assert.ok(ignore.includes('!package-lock.json'));
   assert.ok(ignore.includes('!docker/entrypoint.sh'));
+  assert.doesNotMatch(dockerfile, /^COPY (?:config|prompts)\/\s/m,
+    'COPY must also use explicit source files instead of entire directories');
 });
 
 test('Docker: services share private data and read-only secrets with restricted runtime privileges', () => {

@@ -4,12 +4,17 @@ LibrusWatcher signs in to Librus Synergia, collects grades, private messages, an
 
 ## Requirements
 
+- For Docker deployment: Docker Engine, Compose and Python 3; see [Docker operations](docs/DOCKER.md). The bot and collector use one shared private SQLite directory. The host retains the weekday wake timer.
+For native deployment only:
+
 - Node.js 22 or a compatible version
 - npm
 - Chromium dependencies required by Puppeteer
 - Librus Synergia credentials
 
 ## Setup
+
+The existing installation can be moved to Docker without resetting its baseline, settings or delivery history. Follow [the Docker migration and operating guide](docs/DOCKER.md). The native instructions below remain available for development and deliberate rollback; do not start a native Telegram listener alongside the container.
 
 1. Copy `.env.school.example` to `.env` (or `.env.school`) and set `LIBRUS_LOGIN` and `LIBRUS_PASSWORD`.
 2. Keep the credentials file private. The runner sets a restrictive `umask`; do not commit `.env`, `.env.school`, databases, logs, screenshots, or school data.

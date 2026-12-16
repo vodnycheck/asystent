@@ -85,6 +85,17 @@ The older scheduled-job backup requested Russian translation of private messages
 
 ## Operational follow-up
 
+### Docker deployment
+
+- [x] Package Node.js, Chromium and production dependencies in a non-root image with a source allowlist excluding all private files.
+- [x] Run the bot and one-shot collector through Compose, using a shared private SQLite directory and a read-only credentials secret.
+- [x] Prepare an installer that stops the native receiver before migrating state with verified SQLite backups and preserves the weekday Warsaw wake timer and host sleep inhibitor.
+- [x] Make database inspection and private LLM previews work outside the source directory; document operations and rollback in [Docker operations](DOCKER.md).
+- [x] Verify image build, isolated non-root/read-only browser and SQLite checks, full offline tests and existing local-model connectivity.
+- [ ] Complete administrator-authorized cutover and a real collection through the Docker system service before marking deployment complete.
+
+Docker preparation on 2026-12-16 passed 126 offline tests, including seven Docker/migration regressions. All 112 portable application tests also passed inside the final image with networking disabled and only public synthetic test files mounted. An isolated container launched Chromium, verified SQLite WAL transactions and integrity, confirmed its root filesystem was read-only and ran as UID 1000. A separate temporary Compose project proved that a collector's nonzero exit is preserved without stopping its independent bot service. The real configured Ollama endpoint and model were reachable from the Docker network without requesting inference or sending school text. Nested-directory build-context rules were additionally checked using synthetic scratch builds; unknown files are excluded even inside reopened source directories. Production cutover remains pending until administrator authentication completes.
+
 ### Attendance and next-day calendar monitoring
 
 - [x] Open Frekwencja and Terminarz in the live authenticated Polish UI and inspect list/detail selectors; see [selector inspection](SITE_SELECTORS.md).
