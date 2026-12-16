@@ -85,6 +85,17 @@ The older scheduled-job backup requested Russian translation of private messages
 
 ## Operational follow-up
 
+### Attendance and next-day calendar monitoring
+
+- [x] Open Frekwencja and Terminarz in the live authenticated Polish UI and inspect list/detail selectors; see [selector inspection](SITE_SELECTORS.md).
+- [ ] Collect attendance records by their stable detail IDs, with a separate initial baseline and `loaded_at`; notify new lateness and absence records without replaying existing term history.
+- [ ] Validate unexcused/excused variants, later corrections and the extracurricular visibility scope.
+- [ ] Collect all Terminarz entries for tomorrow in Europe/Warsaw, including entries without a detail link, meetings and substitutions; handle month/year boundaries.
+- [ ] Send deduplicated next-day reminders through the persistent Telegram outbox, preserving descriptions and eligibility conditions without announcement LLM filtering.
+- [ ] Add synthetic extraction/queue tests and verify a live read before enabling these notifications.
+
+### Existing operational follow-up
+
 - [ ] Add structured run summaries and alert on authentication failures or scraper layout changes.
 - [ ] Document backup, retention, and deletion of the local database.
 - [x] Replace cron with a system timer at 15:40 Europe/Warsaw on weekdays, with wake from suspend and catch-up after power-off.

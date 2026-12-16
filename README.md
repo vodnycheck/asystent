@@ -121,4 +121,6 @@ Every collected message, announcement and grade snapshot has a UTC `loaded_at` t
 
 See [the project plan](docs/PLAN.md) for milestones, including Telegram delivery and LLM processing. Current browser selectors and login behavior can change when Librus updates its portal; verify each data section during a real run and fail visibly if the page layout changes.
 
+Frekwencja and Terminarz were inspected in the live Polish UI; [selector notes](docs/SITE_SELECTORS.md) describe their list/detail structure and the requested attendance and next-day reminder behavior. These additional notifications are planned and are not enabled yet.
+
 Run the notification and LLM tests with `npm test`. They use synthetic records in an in-memory database and mocked providers; they never contact Telegram, Librus, Ollama or OpenRouter.
