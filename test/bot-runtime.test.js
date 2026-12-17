@@ -67,10 +67,25 @@ test('bot runtime: reply drain restricts kinds and never enables announcement pr
   let drains = 0;
   telegram.deliver = async (receivedDb, options) => {
     assert.equal(receivedDb, db); assert.equal(options.processAnnouncements, false);
-    assert.deepEqual(options.kinds, ['announcement_originals', 'announcement_originals_available', 'bot_reply']); drains++;
+    assert.deepEqual(options.kinds, ['announcement_originals', 'announcement_originals_available', 'bot_reply',
+      'school_attendance','school_calendar','collection_summary']); drains++;
   };
   await runtime.pollOnce(db, { config, env, stateKey: 'synthetic-state', api: async method => { assert.equal(method, 'getUpdates'); return []; } });
   assert.equal(drains, 1);
+});
+
+test('bot runtime: queued school alerts and reports drain without invoking models', async t => {
+  const db = fixture(t);
+  for (const kind of ['school_attendance','school_calendar','collection_summary']) {
+    db.prepare('INSERT INTO telegram_notifications(id,kind,source_id,text) VALUES (?,?,?,?)')
+      .run(kind,kind,'synthetic-only','Synthetic retry');
+  }
+  let sent = 0;
+  const options = {config,env,api:async method => method === 'getUpdates' ? [] : {message_id:++sent}};
+  await runtime.pollOnce(db,options);
+  await runtime.pollOnce(db,options);
+  assert.equal(sent,3);
+  assert.equal(db.prepare('SELECT count(*) n FROM telegram_notifications WHERE delivered_at IS NULL').get().n,0);
 });
 
 test('bot runtime: uncertain sendDocument keeps offset committed and never resends automatically', async t => {

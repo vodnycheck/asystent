@@ -63,6 +63,20 @@ test('school events and summaries use checkpoints without acknowledging unrelate
   assert.equal(db.prepare('SELECT count(*) n FROM telegram_notifications WHERE delivered_at IS NULL').get().n,0);
 });
 
+test('a failed processing run exposes its processed IDs for an accurate catch-up report', async t => {
+  const db = fixture(t);
+  db.prepare('INSERT INTO announcement_jobs(source_id,source_json,source_hash) VALUES (?,?,?)')
+    .run('held-source', JSON.stringify({id:'held-source',title:'Synthetic only',content:'Synthetic text'}), 'hash');
+  await assert.rejects(telegram.deliver(db, {
+    config:{token:'test',chatId:'1'}, env:{ANNOUNCEMENT_MODE:'llm',STUDENT_GRADE:'2'},
+    announcementClient:{run:async()=>{throw new Error('Synthetic failure');}},
+    request:async()=>({message_id:1}),
+  }), error => {
+    assert.deepEqual(error.processedIds,['held-source']);
+    return /could not be processed/.test(error.message);
+  });
+});
+
 for (const status of ['review','error','pending','processing']) {
   test(`summary warns when announcement job is ${status}`, t => {
     const db = fixture(t);

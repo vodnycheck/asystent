@@ -22,7 +22,8 @@ async function pollOnce(db, { config, api, env = process.env, stateKey = 'defaul
   }
   try {
     await telegram.deliver(db, { config, request: api, env, processAnnouncements: false,
-      kinds: ['announcement_originals','announcement_originals_available','bot_reply'], log });
+      kinds: ['announcement_originals','announcement_originals_available','bot_reply',
+        'school_attendance','school_calendar','collection_summary'], log });
   } catch (error) {
     if (error.message === 'Another Telegram sender is active') log('Replies queued behind the active sender');
     else throw error;

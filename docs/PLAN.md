@@ -105,15 +105,30 @@ All six new announcements were held by the unchanged LLM pipeline rather than a 
 ### Attendance and next-day calendar monitoring
 
 - [x] Open Frekwencja and Terminarz in the live authenticated Polish UI and inspect list/detail selectors; see [selector inspection](SITE_SELECTORS.md).
-- [ ] Collect attendance records by their stable detail IDs, with a separate initial baseline and `loaded_at`; notify new lateness and absence records without replaying existing term history.
+- [x] Collect attendance records by their stable detail IDs, with a separate initial baseline and `loaded_at`; notify new lateness and absence records without replaying existing term history.
 - [ ] Validate unexcused/excused variants, later corrections and the extracurricular visibility scope.
-- [ ] Collect all Terminarz entries for tomorrow in Europe/Warsaw, including entries without a detail link, meetings and substitutions; handle month/year boundaries.
-- [ ] Send deduplicated next-day reminders through the persistent Telegram outbox, preserving descriptions and eligibility conditions without announcement LLM filtering.
-- [ ] Add synthetic extraction/queue tests and verify a live read before enabling these notifications.
+- [x] Collect all Terminarz entries for tomorrow in Europe/Warsaw, including entries without a detail link, meetings and substitutions; handle month/year boundaries.
+- [x] Send deduplicated next-day reminders through the persistent Telegram outbox, preserving descriptions and eligibility conditions without announcement LLM filtering.
+- [x] Add synthetic extraction/queue tests and verify a live read before enabling these notifications.
 
-### Existing operational follow-up
+### Monitoring and announcement follow-up: 2026-12-17
 
-- [ ] Add structured run summaries and alert on authentication failures or scraper layout changes.
+The 15:40 scheduled run completed successfully but found no new messages or changed grade snapshots. Its two new announcements were both held for audience review; only the originals availability card was delivered. This exposed two separate gaps: completed checks had no all-section report, and attendance/calendar selectors had been researched without implementing collection.
+
+Attendance, tomorrow's calendar and durable run reports are now implemented. Read-only live checks found 55 attendance marks, including lateness and excused absence, three plain calendar entries for December 18, a detail-backed December 17 event with a complete description, and a valid empty January 1 view after atomic month/year navigation. Synthetic Chromium fixtures cover tooltip parsing, nested calendar rows, full descriptions, missing layouts and month/year submission. Attendance version history and reminders use transactional SQLite writes and outbox checkpoints.
+
+A real Docker collection from 16:26:09 to 16:26:40 Europe/Warsaw completed with exit code 0. It saved and delivered one new private message, established a quiet baseline of 55 attendance records, delivered three calendar reminders for tomorrow and delivered its collection report. All 14 grade subjects were checked with no changes. The queue then had zero pending notifications and zero uncertain parts. SQLite integrity was OK, and all 11 previous message rows, 176 announcement rows and 14 grade rows matched the pre-change backup exactly. No historical attendance alerts were sent.
+
+The full host suite passed 154 tests, with four Chromium-only tests skipped on the host. All 144 portable tests passed inside the final Docker image, including those browser tests. The sender now retries pending school alerts and reports from the polling loop without running announcement models, and failed reprocessing retains its source IDs for reporting.
+
+Announcement filtering now retains the entire source, recognizes explicit class activities and ranges, and can request one independent cloud audience decision before a separate full-source verification when the selected mode and configuration permit it. Polish prompts clarify that the numeric profile is the actual school grade. Explicit local mode remains local; uncertain decisions are reported, not silently discarded. A final-code local preview of three previously held explicit-class notices produced one exclusion, two held decisions and no processing errors. One held notice had mixed audience scope; the other exposed a remaining local-model verifier error. This is measured improvement, not evidence that local filtering is generally reliable.
+
+- [ ] Obtain explicit approval for the isolated OpenRouter preview of 14 held announcements; automatic approval review rejected that preview pending specific consent. No cloud preview or production requeue of these records has been performed.
+- [ ] Compare the approved cloud results, review remaining ambiguous cases with the parent, then reprocess eligible unsent jobs and verify the resulting digest and outbox checkpoints.
+
+### Remaining operational follow-up
+
+- [x] Add structured run summaries and alert on authentication failures or scraper layout changes.
 - [ ] Document backup, retention, and deletion of the local database.
 - [x] Replace cron with a system timer at 15:40 Europe/Warsaw on weekdays, with wake from suspend and catch-up after power-off.
 - [ ] Observe a scheduled run that wakes the laptop from actual suspend; the timer is installed with `WakeSystem=true` and `Persistent=true`.

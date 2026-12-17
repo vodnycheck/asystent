@@ -270,6 +270,9 @@ async function deliver(db, { config = configFromEnv(), request, sleep = ms => ne
     if (processing.failures) throw new Error(`${processing.failures} announcements could not be processed; sources and direct deliveries were preserved`);
     if (processing.review) log(`${processing.review} announcements need policy review; they were not discarded`);
     return { enabled: true, sent, processedIds: processing.processedIds || [] };
+  } catch (error) {
+    error.processedIds = processing.processedIds || [];
+    throw error;
   } finally {
     clearInterval(heartbeat);
     db.prepare('DELETE FROM telegram_delivery_lock WHERE id=1 AND owner=?').run(owner);

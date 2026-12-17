@@ -582,7 +582,7 @@ async function main() {
     try { delivery = await telegram.deliver(db, { log }); }
     catch (error) { processingError = error; }
     const newlyCollectedIds = new Set(announcementIds);
-    const processedIds = delivery?.processedIds || [];
+    const processedIds = delivery?.processedIds || processingError?.processedIds || [];
     counts.reprocessedAnnouncements = processedIds.filter(id => !newlyCollectedIds.has(id)).length;
     announcementIds = [...new Set([...announcementIds, ...processedIds])];
     runSummary.enqueue(db, {
