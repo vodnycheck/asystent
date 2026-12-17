@@ -59,7 +59,7 @@ function context(env = process.env) {
   const prompts = Object.fromEntries(['extract', 'filter', 'summarize', 'translate', 'verify', 'repair', 'repair-summary'].map(stage =>
     [stage, fs.readFileSync(path.join(__dirname, 'prompts', `${stage}.pl.txt`), 'utf8').trim()]));
   const profile = { rocznik: grade, oddzial: schoolClass || null };
-  return { profile, policy, prompts, recipe: llm.hash(['announcement-pipeline-v3', profile, policy, prompts]) };
+  return { profile, policy, prompts, recipe: llm.hash(['announcement-pipeline-v4', profile, policy, prompts]) };
 }
 
 function queue(db, item) {
@@ -95,47 +95,89 @@ function resolveQuotes(ids, quotes, requireOne = false) {
   return ids.map(id => byId.get(id));
 }
 
-function audienceClasses(quotes) {
-  // Deliberately conservative. Unrecognised wording/roman numerals need review,
-  // rather than allowing a model to invent an unrelated class from context.
-  const references = [...quotes.matchAll(/\bklas(?:a|y|ie|ę|ach|om)?\s+(\d{1,2}[a-z]?(?:(?:\s*[-–,/]\s*|\s+(?:i|oraz)\s+)\d{1,2}[a-z]?)*)(?!\d)/giu)]
-    .filter(match => !/\b(?:tej|danej|naszej|swojej)\s+$/iu.test(quotes.slice(0, match.index)) &&
-      !/^\s+(?:stycz|lut|mar|kwiet|maj|czerw|lip|sierp|wrze|paź|listop|grud)/iu.test(quotes.slice(match.index + match[0].length)));
-  const explicitScope = /(?:\bdla\s+(?:(?:rodziców|opiekunów)\s+)?(?:uczniów\s+)?klas|\b(?:wyłącznie|tylko)\s+[^.\n]{0,80}klas|\bzaję\S*[^.\n]{0,80}\bklas|\bwyniki[^.\n]{0,80}\bklas|\buczniowie\s+klas|\brodzice\s+(?:uczniów\s+)?klas)/iu.test(quotes);
-  const classes = references.flatMap(match => [...match[1].matchAll(/\d{1,2}[a-z]?/gi)].map(item => item[0].toLowerCase()));
-  for (const reference of references) {
-    for (const range of reference[1].matchAll(/(\d{1,2})\s*[-–]\s*(\d{1,2})/g)) {
-      const start = Number(range[1]); const end = Number(range[2]);
-      if (start > end || start < 1 || end > 12) return [];
-      for (let grade = start; grade <= end; grade++) classes.push(String(grade));
+// Recognize recipient grammar rather than treating every class mentioned as an audience.
+// This parser is a safety boundary, not a general language classifier. Unknown grammar
+// still needs review. Keep it independent of model-selected extraction fragments.
+function audienceEvidence(source) {
+  const classList = String.raw`(?:\d{1,2}|VIII|VII|VI|IV|III|II|IX|XI|XII|V|I|X)[a-z]?(?:(?:\s*[-–—,/]\s*|\s+(?:i|oraz)\s+)(?:\d{1,2}|VIII|VII|VI|IV|III|II|IX|XI|XII|V|I|X)[a-z]?)*`;
+  const classWord = String.raw`klas(?:a|y|ie|ę|ach|om)?`;
+  const references = [];
+  const roman = { i: 1, ii: 2, iii: 3, iv: 4, v: 5, vi: 6, vii: 7, viii: 8, ix: 9, x: 10, xi: 11, xii: 12 };
+  const parse = text => {
+    const tokens = [...text.replace(/\s+(?:i|oraz)\s+/gi, ',').matchAll(/\d{1,2}[a-z]?|[ivx]+[a-h]?/gi)].map(match => {
+      const token = match[0].toLowerCase();
+      if (/^\d/.test(token)) return token;
+      if (roman[token]) return String(roman[token]);
+      return roman[token.slice(0, -1)] ? `${roman[token.slice(0, -1)]}${token.slice(-1)}` : '';
+    });
+    if (!tokens.length || tokens.some(value => !value || Number(value.match(/^\d+/)[0]) > 12)) return [];
+    if (/[-–—]/.test(text)) {
+      // A range of class letters is not a grade range: fail closed.
+      if (tokens.length !== 2 || tokens.some(value => /[a-z]$/.test(value))) return [];
+      const [start, end] = tokens.map(Number);
+      if (start < 1 || start > end) return [];
+      return Array.from({ length: end - start + 1 }, (_, index) => String(start + index));
+    }
+    return tokens;
+  };
+  const patterns = [
+    // Recipient nouns: a lost item's owner or competition winner does not match.
+    String.raw`\bdla\s+(?:(?:wszystkich\s+)?(?:rodziców|opiekunów)\s+)?(?:uczniów\s+)?${classWord}\s+(${classList})(?![\p{L}\d])`,
+    String.raw`\b(?:uczniowie|rodzice|opiekunowie)\s+(?:uczniów\s+)?${classWord}\s+(${classList})(?![\p{L}\d])`,
+    // Activity explicitly belonging to a class (also a short title such as Wyjście klasowe 5B).
+    String.raw`\b(?:zajęcia|lekcje|wyjście|wycieczka|zebranie|spotkanie|sprawdzian)\s+(?:dotyczące\s+)?(?:${classWord}\s+|klasowe\s+)(${classList})(?![\p{L}\d])`,
+    // A class as the subject of an activity, not merely a person from that class.
+    String.raw`\bklasa\s+(${classList})(?![\p{L}\d])\s+(?:wychodzi|wyjeżdża|idzie|jedzie|uczestniczy|ma\s+(?:zajęcia|lekcje|wycieczkę|wyjście)|bierze\s+udział)\b`,
+  ];
+  for (const pattern of patterns) {
+    for (const match of source.matchAll(new RegExp(pattern, 'giu'))) {
+      if (/^\s+(?:stycz|lut|mar|kwiet|maj|czerw|lip|sierp|wrze|paź|listop|grud)/iu.test(source.slice(match.index + match[0].length))) continue;
+      const classes = parse(match[1]);
+      if (classes.length) references.push({ quote: match[0], classes });
     }
   }
-  if (!explicitScope || !classes.length || classes.some(value => Number(value.match(/^\d+/)[0]) > 12)) return [];
-  return classes;
+  const allPattern = /(?:\b(?:wszyscy|wszystkich|wszystkim)\s+(?:rodzice|rodziców|rodzicom|uczniowie|uczniów|uczniom)(?!\s+(?:uczniów\s+)?klas)|\b(?:całej|całą|cała|całego)\s+(?:szkoł\S*|społecznoś\S*)|\bogólnoszkol\S*|\bszkoła\s+(?:jest\s+|będzie\s+|pozostaje\s+)?(?:zamknięta|nieczynna))/giu;
+  const schoolwide = [...source.matchAll(allPattern)].map(match => match[0]);
+  return { references, schoolwide };
 }
 
-function exclusionHasScope(decision, profile) {
-  if (decision.audience_scope !== 'other_only') return false;
-  const classes = audienceClasses(decision.audience_quotes.join('\n'));
-  if (!classes.length) return false;
-  return classes.every(value => {
-    const grade = Number(value.match(/^\d+/)[0]);
-    if (grade < 1 || grade > 12) return false;
-    if (grade !== profile.rocznik) return true;
-    return profile.oddzial && /[a-z]$/.test(value) && value !== profile.oddzial;
-  });
-}
-
-function inclusionHasScope(decision, profile) {
-  const quotes = decision.audience_quotes.join('\n');
-  if (decision.audience_scope === 'all' &&
-      /(?:\b(?:wszyscy|wszystkich|wszystkim)\s+(?:rodzice|rodziców|rodzicom|uczniowie|uczniów|uczniom)(?!\s+(?:uczniów\s+)?klas)|\b(?:całej|całą|cała|całego)\s+(?:szkoł\S*|społecznoś\S*)|\bogólnoszkol\S*|\bszkoła\s+(?:jest|będzie|pozostaje)\s+(?:zamknięta|nieczynna))/iu.test(quotes)) return true;
-  if (!['all', 'target'].includes(decision.audience_scope)) return false;
-  const classes = audienceClasses(quotes);
+function scopeFor(source, profile) {
+  const evidence = audienceEvidence(source);
+  if (evidence.schoolwide.length) return { scope: 'all', quotes: evidence.schoolwide };
+  const classes = evidence.references.flatMap(reference => reference.classes);
+  if (!classes.length) return { scope: 'unknown', quotes: [] };
+  // Without a notice-wide recipient declaration, an independent practical
+  // clause cannot inherit the class from a different cancelled activity.
+  const noticeWide = /(?:^|\n)\s*(?:ogłoszenie|komunikat|informacja)\s+(?:(?:wyłącznie|tylko)\s+)?dla\s+(?:(?:rodziców|opiekunów)\s+)?(?:uczniów\s+)?klas/iu.test(source);
+  const lines = source.split(/\n+/u).filter(text => text.trim());
+  // An unscoped short title is not a second body action. A scoped title remains
+  // evidence. Separate body activities must still be checked below.
+  const body = lines.length > 1 && lines[0].length <= 120 && !/[.!?]\s*$/.test(lines[0]) &&
+    !audienceEvidence(lines[0]).references.length ? lines.slice(1).join('\n') : source;
+  const clauses = body.split(/(?:[.!?;]\s+|\n+)/u).filter(text => text.trim());
+  const practical = /\b(?:zajęcia|pływanie|basen|trening|lekcje|wyjście|wycieczka|spotkanie|zebranie|opłat\S*|zapisy|odwoł\S*)\b/iu;
+  const scopedOuting = clauses.some(clause => audienceEvidence(clause).references.length &&
+    /\b(?:wychodzi|wyjście)\b/iu.test(clause));
+  const unscopedActions = !noticeWide && clauses.some(clause => practical.test(clause) &&
+    !audienceEvidence(clause).references.length && !/\b(?:tej|danej|naszej|swojej)\s+klas/iu.test(clause) &&
+    !(scopedOuting && /\bwyjście\b/iu.test(clause) &&
+      !/\b(?:pływanie|basen|trening|lekcje|zajęcia|spotkanie|zebranie|zapisy)\b/iu.test(clause)));
+  if (unscopedActions) return { scope: 'unknown', quotes: evidence.references.map(reference => reference.quote), reason: 'mixed_actions' };
   const applies = classes.some(value => Number(value.match(/^\d+/)[0]) === profile.rocznik &&
     (!profile.oddzial || !/[a-z]$/.test(value) || value === profile.oddzial));
-  if (applies && decision.audience_scope === 'all') decision.audience_scope = 'target';
-  return applies;
+  return { scope: applies ? 'target' : 'other_only', quotes: evidence.references.map(reference => reference.quote) };
+}
+
+function exclusionHasScope(decision, profile, source = decision.audience_quotes.join('\n')) {
+  return decision.audience_scope === 'other_only' && scopeFor(source, profile).scope === 'other_only';
+}
+
+function inclusionHasScope(decision, profile, source = decision.audience_quotes.join('\n')) {
+  if (!['all', 'target'].includes(decision.audience_scope)) return false;
+  const scope = scopeFor(source, profile).scope;
+  if (!['all', 'target'].includes(scope)) return false;
+  decision.audience_scope = scope;
+  return true;
 }
 
 function createClients(db, { env = process.env, log = () => {} } = {}) {
@@ -144,40 +186,78 @@ function createClients(db, { env = process.env, log = () => {} } = {}) {
   if (!['same', 'cloud'].includes(verification)) throw new Error('ANNOUNCEMENT_VERIFY_BACKEND must be same or cloud');
   const verifyClient = verification === 'cloud' && client.config.mode !== 'local' ?
     llm.createClient(db, { env: { ...env, SUMMARY_BACKEND: 'cloud' }, log }) : client;
-  return { client, verifyClient };
+  // Only auto/cloud with an explicitly configured cloud reviewer may escalate an
+  // ambiguous audience. Explicit local mode never leaks a source to cloud.
+  const audienceClient = verification === 'cloud' && client.config.mode !== 'local' && client.config.key ? verifyClient : null;
+  return { client, verifyClient, audienceClient };
 }
 
-async function analyze(db, item, { client, verifyClient = client, runId, ctx = context() }) {
+async function analyze(db, item, { client, verifyClient = client, audienceClient = null, runId, ctx = context() }) {
   db.prepare('INSERT OR IGNORE INTO announcement_recipes(id,profile_json,policy_json,prompts_json) VALUES (?,?,?,?)')
     .run(ctx.recipe, JSON.stringify(ctx.profile), JSON.stringify(ctx.policy), JSON.stringify(ctx.prompts));
   const source = [item.title || '', item.audience || '', item.content || item.summary || ''].filter(Boolean).join('\n');
   const chunks = splitBytes(source);
   const evidence = [];
   let number = 0;
+  const allQuotes = [];
   for (let index = 0; index < chunks.length; index++) {
     const quotes = chunks[index].split(/(?<=\n)/u).filter(text => text.trim()).map(text => ({ id: `q${++number}`, tekst: text }));
     if (!quotes.length) continue;
+    allQuotes.push(...quotes);
     const extracted = await client.run({ runId, stage: 'extract', system: ctx.prompts.extract,
       input: { cytaty: quotes, numer_fragmentu: index + 1, liczba_fragmentow: chunks.length }, schema: quoteSchema(schemas.extract, quotes),
       validate: result => resolveQuotes(result.quote_ids, quotes), outputTokens: 1200 });
     evidence.push(...quotes.filter(quote => extracted.quote_ids.includes(quote.id)));
   }
+  // Extraction may omit a heading or range. Scope and filtering must still see
+  // every original fragment; selection is only a salience hint.
+  const selectedIds = evidence.map(quote => quote.id);
+  evidence.splice(0, evidence.length, ...allQuotes);
   if (!evidence.length) return { status: 'review', decision: { decision: 'review', reason_pl: 'Brak wyodrębnionych dowodów; wymagany przegląd oryginału.' }, summary: null };
-  const common = { profil: ctx.profile, zasady: ctx.policy, tytul_zrodlowy: item.title, data_publikacji: item.date || null, cytaty: evidence };
-  const filtered = await client.run({ runId, stage: 'filter', system: ctx.prompts.filter, input: common, schema: quoteSchema(schemas.filter, evidence),
+  const groundedScope = scopeFor(source, ctx.profile);
+  const common = { profil: ctx.profile, zasady: ctx.policy, tytul_zrodlowy: item.title, data_publikacji: item.date || null,
+    cytaty: evidence, wybrane_cytaty_ids: selectedIds,
+    zakres_rozpoznany_kodem: { audience_scope: groundedScope.scope, cytaty: groundedScope.quotes } };
+  const filterTask = stage => ({ runId, stage, system: ctx.prompts.filter, input: common, schema: quoteSchema(schemas.filter, evidence),
     validate: result => {
       resolveQuotes(result.evidence_quote_ids, evidence, result.decision === 'exclude');
       resolveQuotes(result.audience_quote_ids, evidence);
     } });
+  const initial = await client.run(filterTask('filter'));
+  let filtered = initial;
+  const supported = (value, semantic = false) => {
+    const resolved = { ...value, audience_quotes: resolveQuotes(value.audience_quote_ids, evidence) };
+    // Grammar is intentionally incomplete. Only an independent configured cloud
+    // decision may propose a semantic scope when code found no explicit scope.
+    // It still must cite exact source fragments and pass the separate full-source
+    // verification below. It cannot override a contradictory explicit class or
+    // hide an independently unscoped action in a mixed notice.
+    if (semantic && groundedScope.scope === 'unknown' && !groundedScope.reason &&
+        value.audience_quote_ids.length && value.evidence_quote_ids.length) {
+      return (value.decision === 'include' && ['all', 'target'].includes(value.audience_scope)) ||
+        (value.decision === 'exclude' && value.audience_scope === 'other_only');
+    }
+    return value.decision === 'include' ? inclusionHasScope(resolved, ctx.profile, source) :
+      value.decision === 'exclude' ? exclusionHasScope(resolved, ctx.profile, source) : false;
+  };
+  if (!supported(filtered) && audienceClient && audienceClient !== client) {
+    // One fresh independent decision, not a request to rationalize the first model.
+    try { filtered = await audienceClient.run(filterTask('filter_independent')); }
+    catch (error) {
+      if (!(error instanceof llm.LLMError)) throw error;
+      filtered = { ...initial, decision: 'review', independent_error: error.message };
+    }
+  }
   const decision = { ...filtered, audience_quotes: resolveQuotes(filtered.audience_quote_ids, evidence),
-    evidence_quotes: resolveQuotes(filtered.evidence_quote_ids, evidence) };
-  if (decision.audience_scope === 'unknown' ||
-      (decision.decision === 'include' && !inclusionHasScope(decision, ctx.profile)) ||
-      (decision.decision === 'exclude' && !exclusionHasScope(decision, ctx.profile))) {
+    evidence_quotes: resolveQuotes(filtered.evidence_quote_ids, evidence), grounded_scope: groundedScope };
+  if (filtered !== initial) decision.initial_filter = initial;
+  const semantic = filtered !== initial && !!audienceClient && supported(filtered, true);
+  if (!supported(filtered, semantic)) {
     return { status: 'review', decision: { ...decision, decision: 'review',
       guard_reason_pl: 'Brak jednoznacznego potwierdzenia zakresu odbiorców; automatyczna decyzja zablokowana.' }, summary: null };
   }
-  if (decision.decision === 'review') return { status: 'review', decision, summary: null };
+  if (groundedScope.scope !== 'unknown') decision.audience_scope = groundedScope.scope;
+  else decision.semantic_scope = true;
   let draft = null;
   let summary = null;
   const validateDraft = result => {
@@ -290,7 +370,7 @@ async function prepare(db, { env = process.env, client, log = () => {}, backendO
   }
   const digest = queueDigest(db);
   const review = db.prepare("SELECT count(*) n FROM announcement_jobs WHERE status='review'").get().n;
-  return { failures, review, digest };
+  return { failures, review, digest, processedIds: items.map(item => item.source_id) };
 }
 
 function markDelivered(db, digestId) {
@@ -298,4 +378,4 @@ function markDelivered(db, digestId) {
   db.prepare('UPDATE announcements SET delivered=1 WHERE id IN (SELECT source_id FROM announcement_digest_sources WHERE digest_id=?)').run(digestId);
 }
 
-module.exports = { initialize, mode, context, queue, splitBytes, schemas, exclusionHasScope, inclusionHasScope, createClients, analyze, prepare, queueDigest, digestText, markDelivered };
+module.exports = { audienceEvidence, scopeFor, initialize, mode, context, queue, splitBytes, schemas, exclusionHasScope, inclusionHasScope, createClients, analyze, prepare, queueDigest, digestText, markDelivered };

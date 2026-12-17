@@ -331,3 +331,134 @@ test('digest resumes unsent parts and confirms sources only after the final part
   assert.equal(resumed, total - 1);
   assert.equal(db.prepare('SELECT delivered FROM announcements').get().delivered, 1);
 });
+
+test('recipient grammar recognizes activity titles, class subjects and complete Arabic/Roman ranges', () => {
+  const profile = { rocznik: 2, oddzial: null };
+  for (const text of ['Wyjście klasowe 5B', 'klasa 4a wychodzi do kina', 'Wycieczka klasy 6C',
+    'Ogłoszenie dla klas V–VIII', 'Zajęcia klas 5 i 6 są odwołane.']) {
+    assert.equal(pipeline.scopeFor(text, profile).scope, 'other_only', text);
+  }
+  for (const text of ['Zajęcia dla klas 1–3', 'Dla rodziców uczniów klas I–III', 'Klasa 2b wychodzi do kina',
+    'Ogłoszenie dla klas 1, 2 i 3']) {
+    assert.equal(pipeline.scopeFor(text, profile).scope, 'target', text);
+  }
+  assert.equal(pipeline.scopeFor('Dla klasy 2b', { rocznik: 2, oddzial: '2a' }).scope, 'other_only');
+  assert.equal(pipeline.scopeFor('Dla klasy 2b', profile).scope, 'target');
+});
+
+test('winner/owner classes and incomplete recipient ranges never establish other-only scope', () => {
+  const profile = { rocznik: 2, oddzial: null };
+  for (const text of ['Wyniki: zwycięzca z klasy 6A otrzymał medal.', 'Laureaci konkursu: Jan, klasa 5B.',
+    'Uczennica klasy IIa zgubiła worek.', 'Zajęcia tej klasy 18 grudnia są odwołane.',
+    'Dla klas 8–5', 'Dla klas 2a–2c', 'Pływanie synchroniczne jest odwołane.']) {
+    assert.equal(pipeline.scopeFor(text, profile).scope, 'unknown', text);
+  }
+  assert.equal(pipeline.scopeFor('Dla klas V–VIII. Komunikat dla wszystkich rodziców.', profile).scope, 'all');
+});
+
+test('extraction omissions cannot hide target audiences from filtering or guards', async t => {
+  const db = fixture(t);
+  const item = { ...source, content: 'Ogłoszenie dla klas 1–3.\nPraktyczne informacje.' };
+  let filteredAll = false;
+  const client = { run: async task => {
+    let result;
+    if (task.stage === 'extract') result = { quote_ids: [task.input.cytaty.at(-1).id] };
+    else if (task.stage === 'filter') {
+      filteredAll = task.input.cytaty.some(q => q.tekst.includes('1–3'));
+      assert.equal(task.input.zakres_rozpoznany_kodem.audience_scope, 'target');
+      result = { decision: 'exclude', audience_scope: 'other_only', audience_quote_ids: ['q3'], evidence_quote_ids: ['q3'], reason_pl: 'Błędna interpretacja' };
+    } else throw new Error('Unsupported decision must stop before summarizing');
+    llm.validateSchema(task.schema, result); task.validate?.(result); return result;
+  } };
+  const result = await pipeline.analyze(db, item, { client, ctx: pipeline.context(env), runId: 'extraction-omission' });
+  assert.equal(filteredAll, true);
+  assert.equal(result.status, 'review');
+});
+
+test('ambiguous audience gets at most one independent decision, then full verification', async t => {
+  const db = fixture(t); const stages = [];
+  const base = model();
+  const client = { run: async task => {
+    if (task.stage !== 'filter') return base.run(task);
+    const result = { decision: 'include', audience_scope: 'unknown', audience_quote_ids: [], evidence_quote_ids: [], reason_pl: 'Niepewne' };
+    llm.validateSchema(task.schema, result); task.validate?.(result); return result;
+  } };
+  const audienceClient = { run: async task => {
+    stages.push(task.stage);
+    assert.equal(Object.hasOwn(task.input, 'poprzednia_decyzja'), false);
+    const result = { decision: 'include', audience_scope: 'all', audience_quote_ids: ['q2'], evidence_quote_ids: ['q2'], reason_pl: 'Cała szkoła' };
+    llm.validateSchema(task.schema, result); task.validate?.(result); return result;
+  } };
+  const result = await pipeline.analyze(db, source, { client, audienceClient, ctx: pipeline.context(env), runId: 'independent' });
+  assert.equal(result.status, 'ready');
+  assert.deepEqual(stages, ['filter_independent']);
+  assert.ok(result.decision.initial_filter);
+});
+
+test('independent model cannot invent an audience or turn unknown activity into a silent exclusion', async t => {
+  const db = fixture(t); let independentCalls = 0;
+  const item = { ...source, content: 'Pływanie synchroniczne jest odwołane.' };
+  const audienceClient = { run: async task => {
+    independentCalls++;
+    const result = { decision: 'exclude', audience_scope: 'other_only', audience_quote_ids: ['q2'], evidence_quote_ids: ['q2'], reason_pl: 'Domysł modelu' };
+    llm.validateSchema(task.schema, result); task.validate?.(result); return result;
+  } };
+  const verifyClient = { run: async task => ({ decision_supported: false, draft_supported: true, summary_supported: true, issues_pl: ['Nieznany zakres zajęć'] }) };
+  const result = await pipeline.analyze(db, item, { client: model({ item }), audienceClient, verifyClient, ctx: pipeline.context(env), runId: 'no-invented-scope' });
+  assert.equal(result.status, 'review');
+  assert.equal(independentCalls, 1);
+  assert.equal(result.summary, null);
+});
+
+
+test('semantic cloud fallback may include a non-grammatical audience only after separate source verification', async t => {
+  for (const verified of [true, false]) {
+    const db = fixture(t); const stages = [];
+    const item = { ...source, content: 'Uwaga społeczności szkolnej: jutro biblioteka będzie zamknięta.' };
+    const base = model({ item });
+    const audienceClient = { run: async task => {
+      stages.push(task.stage);
+      const result = { decision: 'include', audience_scope: 'all', audience_quote_ids: ['q2'], evidence_quote_ids: ['q2'], reason_pl: 'Społeczność szkolna' };
+      llm.validateSchema(task.schema, result); task.validate?.(result); return result;
+    } };
+    const verifyClient = { run: async task => {
+      stages.push(task.stage);
+      assert.equal(task.input.tekst_zrodlowy, item.title + '\n' + item.content);
+      assert.equal(task.input.decyzja.semantic_scope, true);
+      return { decision_supported: verified, draft_supported: true, summary_supported: true, issues_pl: verified ? [] : ['Brak zakresu'] };
+    } };
+    const result = await pipeline.analyze(db, item, { client: base, audienceClient, verifyClient, ctx: pipeline.context(env), runId: 'semantic-' + verified });
+    assert.equal(result.status, verified ? 'ready' : 'review');
+    assert.deepEqual(stages, ['filter_independent', 'verify']);
+  }
+});
+
+test('independent semantic fallback cannot override explicit foreign class scope', async t => {
+  const db = fixture(t); const item = { ...source, content: 'Wyjście klasowe 5B' };
+  const audienceClient = { run: async task => {
+    const result = { decision: 'include', audience_scope: 'target', audience_quote_ids: ['q2'], evidence_quote_ids: ['q2'], reason_pl: 'Błędna klasa' };
+    llm.validateSchema(task.schema, result); task.validate?.(result); return result;
+  } };
+  const result = await pipeline.analyze(db, item, { client: model({ item }), audienceClient, ctx: pipeline.context(env), runId: 'contradict-explicit' });
+  assert.equal(result.status, 'review');
+  assert.equal(result.summary, null);
+});
+
+test('mixed unrelated class and unscoped cancelled activity is never excluded as a whole', async t => {
+  const db = fixture(t);
+  const item = { ...source, content: 'Zajęcia klas 6A są odwołane.\nPływanie synchroniczne jest odwołane.' };
+  assert.equal(pipeline.scopeFor(item.content, { rocznik: 2, oddzial: null }).reason, 'mixed_actions');
+  const exclude = model({ item: { ...item, content: 'Zajęcia klas 6A są odwołane.\n' }, decision: 'exclude' });
+  const audienceClient = { run: task => exclude.run({ ...task, stage: 'filter' }) };
+  const result = await pipeline.analyze(db, item, { client: exclude, audienceClient, ctx: pipeline.context(env), runId: 'mixed-actions' });
+  assert.equal(result.status, 'review');
+  assert.equal(result.summary, null);
+});
+
+
+test('generic headings and explicit outing continuation are not mistaken for mixed independent actions', () => {
+  const profile = { rocznik: 2, oddzial: null };
+  assert.equal(pipeline.scopeFor('Odwołane zajęcia\nZajęcia klas 5A i 6D są odwołane.', profile).scope, 'other_only');
+  assert.equal(pipeline.scopeFor('Wyjście\nKlasa 4a wychodzi do kina. Wyjście o 9:00.', profile).scope, 'other_only');
+  assert.equal(pipeline.scopeFor('Wyjście\nKlasa 4a wychodzi do kina. Pływanie jest odwołane.', profile).reason, 'mixed_actions');
+});
