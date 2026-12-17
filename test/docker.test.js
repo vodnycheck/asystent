@@ -55,6 +55,9 @@ test('Docker: services share private data and read-only secrets with restricted 
   assert.match(compose, /host\.docker\.internal:host-gateway/);
   assert.equal((compose.match(/<<: \*runtime/g) || []).length, 2);
   assert.match(read('docker-compose.sh'), /--env-file "\$BASE_DIR\/\.docker\.env"/);
+  assert.match(read('docker-compose.sh'), /cd "\$BASE_DIR"/);
+  assert.ok(read('docker-compose.sh').indexOf('cd "$BASE_DIR"') < read('docker-compose.sh').indexOf('exec docker compose'));
+  assert.match(read('scripts/install-docker.py'), /os\.chdir\(PROJECT\)/);
 });
 
 test('Docker: entrypoint locks shared state, loads credentials privately and keeps school output out of Docker logs', () => {

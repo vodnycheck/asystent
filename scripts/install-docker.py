@@ -50,6 +50,9 @@ def main():
         return
     if os.geteuid() != 0:
         raise SystemExit("Installation requires root. Use sudo or pkexec with --install.")
+    # pkexec defaults to /root. runuser changes identity without changing cwd;
+    # Compose's schema loader still stats cwd even with --project-directory.
+    os.chdir(PROJECT)
     run_as_owner = ["/usr/sbin/runuser", "--user", args.user, "--"]
     compose = ["/bin/bash", str(PROJECT / "docker-compose.sh")]
     # Fail before touching native services if the prepared configuration/image
