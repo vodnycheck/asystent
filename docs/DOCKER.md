@@ -114,3 +114,11 @@ sudo systemctl enable --now librus-telegram.service librus-watcher.timer
 Do not roll back to the old top-level database: that can replay updates, lose preferences and make delivered exports appear pending. For a completely new installation rather than migration, create the private data directory and let a first manual collector create its baseline before starting the bot; `install-docker.py` intentionally requires an existing database so an accidental missing state cannot silently become a new baseline.
 
 Official references: [Compose secrets](https://docs.docker.com/compose/how-tos/use-secrets/), [multi-stage builds](https://docs.docker.com/build/building/multi-stage/), and [Puppeteer browser configuration](https://pptr.dev/guides/configuration).
+
+## Verified workstation deployment
+
+The current installation switched on **2026-12-17**. The private live database is `docker-data/librus.db`; its initial backup is under `docker-data/backups/`. All 20 table fingerprints matched during migration, and existing source records, immutable original snapshots, owner preferences and confirmed delivery checkpoints were retained.
+
+The Docker-backed host service completed a real Librus collection successfully, the bot became healthy without restarts, and both containers ran as UID/GID 1000 with read-only root filesystems. The host inhibitor was verified during collection and released afterward. The same weekday Warsaw wake timer remained active. Six announcements and one changed grade snapshot were saved; the grade alert and originals card were confirmed delivered, leaving zero pending or uncertain notifications. All six announcements were held by existing evidence/audience checks with no provider errors and an unchanged processing recipe. Docker deployment does not change filtering decisions or enable the planned attendance/calendar notifications.
+
+The full offline suite passed **126 tests**; **112 portable application tests** also passed inside the exact deployed image with no network or private data. Isolated checks covered Chromium startup, SQLite WAL/integrity, read-only/non-root execution and independent bot/collector lifecycle. These checks do not prove that the laptop firmware will wake correctly from actual suspend; keep the existing wake-observation task open in [the plan](PLAN.md).

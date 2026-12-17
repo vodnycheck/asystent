@@ -2,6 +2,8 @@
 
 LibrusWatcher signs in to Librus Synergia, collects grades, private messages, and school announcements, and stores them locally in SQLite. The first successful run creates a baseline. Later runs compare the site with that baseline and send updates through a Telegram bot. Private messages and grades bypass LLM processing. Announcements can use local Ollama or OpenRouter for relevance filtering and one Russian digest. The bot also accepts owner commands for settings and original announcement downloads.
 
+The current workstation deployment runs the bot and collector in Docker Compose. SQLite state remains in the private `docker-data/` directory; the host systemd timer retains the weekday 15:40 Europe/Warsaw wake schedule. See [Docker operations](docs/DOCKER.md).
+
 ## Requirements
 
 - For Docker deployment: Docker Engine, Compose and Python 3; see [Docker operations](docs/DOCKER.md). The bot and collector use one shared private SQLite directory. The host retains the weekday wake timer.
