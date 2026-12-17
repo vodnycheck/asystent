@@ -66,6 +66,8 @@ The bot token is used only for HTTPS requests to the official Telegram API. API 
 
 ## Announcement processing
 
+Each completed collection also sends a Russian report with message/grade change counts, announcement processing outcomes, attendance and tomorrow's calendar status. Zero changes are explicit; section failures are not reported as empty results. See [monitoring behavior](docs/MONITORING.md).
+
 Set `STUDENT_GRADE` in the ignored environment file to the student's current grade. `STUDENT_CLASS` is optional: leave it empty to include the whole configured grade, or supply a full designation matching that grade. The policy and prompts never assume a grade or class letter. Update the profile when the school year changes.
 
 `ANNOUNCEMENT_MODE` selects `raw` (default when absent), `llm` (included in the example configuration), or `paused` (store announcements without sending them). Separate calls select original fragments by ID, filter relevance, shorten each included announcement in Polish, translate only that short text to Russian, then check both transformations against the original. A faulty transformation gets at most one correction cycle and a new check. The program joins verified Russian items into one digest without an LLM; translating each item before joining keeps announcements separate. See [LLM operations](docs/LLM.md), [policy review](docs/POLICY_REVIEW.md), and [model evaluation](docs/MODEL_EVALUATION.md).

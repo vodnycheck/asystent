@@ -1,6 +1,6 @@
 # Attendance and calendar selector inspection
 
-Inspected on 2026-12-16 in an authenticated parent session using the Polish Librus UI. Both sections were opened successfully, and an individual attendance record and calendar event detail were inspected. These are verified discovery notes; automated collection and notifications for these sections are not implemented yet.
+Inspected on 2026-12-16 in an authenticated parent session using the Polish Librus UI. Both sections were opened successfully, and an individual attendance record and calendar event detail were inspected. Automated collection and durable notifications are implemented in `school-monitoring.js`. A read-only Docker probe on 2026-12-17 validated the attendance extraction, full calendar detail extraction, tomorrow entries without detail links, and December-to-January navigation. The probe used a scratch database and sent no Telegram messages.
 
 No credentials, student identifiers, teacher names, private comments, event descriptions or real record IDs are included here. Example routes use placeholders.
 
@@ -53,3 +53,17 @@ Descriptions can contain eligibility conditions. Preserve them in notifications;
 - Reuse the durable Telegram outbox and part checkpoints, keep source data local, and deduplicate repeated checks. Attendance and calendar entries should bypass announcement relevance filtering and LLM processing unless the parent requests otherwise.
 - Fail visibly on a missing section/grid or an expired session. An empty target day is valid; a login page or changed DOM is not an empty calendar.
 - Validate extraction with synthetic fixtures and a live read before activating automatic notifications. This inspection itself did not add jobs, alter the school data or send attendance/calendar notifications.
+
+## Implemented collection and delivery behavior
+
+- Attendance explicitly sets `ukryjPozalekcyjne=0` (include extracurricular records). The live read returned 55 individual records with `sp` and `u` marks. The first successful collection establishes an attendance-only baseline without historical alerts. Later new lateness/absence records and corrections to relevant records create durable outbox notifications. A correction from absence to exemption is also reported.
+- `school_attendance` keeps the stable source ID, original tooltip text, parsed fields, source date/type/lesson, first UTC `loaded_at`, and latest `updated_at`. `school_attendance_versions` retains immutable snapshots with their own UTC load time. An A → B → A change remains three observed versions; identical reruns create no new event.
+- Calendar collection resolves tomorrow in `Europe/Warsaw`, sets year and month together, and enumerates nested leaf cells, including meetings and plain substitutions. Detail-backed entries are opened and their complete label/value fields are saved, including `Opis` and any eligibility conditions. A mismatched scheduled detail date fails visibly.
+- The live read verified three plain entries for 2026-12-18, one detail-backed entry for 2026-12-17 including the complete description, and a valid empty calendar day after switching to 2027-01-01. No source text or identifiers are reproduced here.
+- `school_calendar` stores each observed date/content version with original text, metadata, source link and UTC `loaded_at`/`last_seen_at`. A reminder key includes scheduled date, complete content fingerprint and an occurrence index for identical separate entries. Repeated runs do not resend the same reminder; edited content and the same content on a different date are separate reminders. Initial tomorrow entries are reported immediately; they are not suppressed by the attendance baseline.
+- Both sections bypass announcement filtering and LLM processing. Source writes and outbox inserts commit atomically. The existing sender handles retries, multipart checkpoints and uncertain sends. Each section fails independently and is shown as an error in the daily collection report; a missing page is never presented as a successfully checked empty section.
+- Collection checks the currently available attendance term, not historical archives. Missing attendance rows are not inferred to be deletions. Calendar monitoring reports tomorrow only; it does not crawl the full calendar history or announce cancellations. Full original text remains Polish.
+
+## Regression coverage
+
+`test/school-monitoring.test.js` covers first-section baseline, new records, corrections including A → B → A, transactional rollback, exact repeated-run deduplication, calendar changes, duplicate visible entries and Warsaw DST/year boundaries. `test/school-monitoring-dom.test.js` runs real Chromium against synthetic HTML and intercepted pages to cover tooltip HTML, plain nested calendar rows, login/layout failures, full detail descriptions and an atomic December-to-January form submission. All 13 tests passed inside the nonroot, read-only Docker image with network disabled.

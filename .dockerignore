@@ -17,6 +17,8 @@
 !announcement-pipeline.js
 !llm.js
 !llm-cli.js
+!school-monitoring.js
+!run-summary.js
 !config/
 config/**
 !config/announcement-policy.pl.json

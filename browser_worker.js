@@ -8,6 +8,8 @@ const puppeteerExtra = require('puppeteer-extra');
 const StealthPlugin = require('puppeteer-extra-plugin-stealth');
 const telegram = require('./telegram');
 const loadTime = require('./load-time');
+const schoolMonitoring = require('./school-monitoring');
+const runSummary = require('./run-summary');
 puppeteerExtra.use(StealthPlugin());
 
 // --- Config ---
@@ -85,6 +87,8 @@ try { db.exec('ALTER TABLE grades ADD COLUMN delivered INTEGER DEFAULT 0'); } ca
 try { db.exec('UPDATE messages SET delivered = sent WHERE delivered = 0 AND sent = 1'); } catch { /* sent column doesn't exist */ }
 try { db.exec('UPDATE announcements SET delivered = sent WHERE delivered = 0 AND sent = 1'); } catch { /* sent column doesn't exist */ }
 telegram.initialize(db);
+schoolMonitoring.initialize(db);
+runSummary.initialize(db);
 
 const stmts = {
   msgExists: db.prepare('SELECT 1 FROM messages WHERE id = ?'),
@@ -491,17 +495,26 @@ async function scrapeGrades(page) {
 
 // --- Main ---
 async function main() {
-  const browser = await puppeteerExtra.launch({
-    headless: 'new',
-    args: [
-      '--no-sandbox',
-      '--disable-setuid-sandbox',
-      '--disable-dev-shm-usage',
-      '--disable-gpu'
-    ]
-  });
-
+  const startedAt = loadTime.now();
+  const runId = crypto.randomUUID();
+  const counts = { messages: null, grades: null, announcements: null, gradeSubjects: null };
+  let announcementIds = [];
+  let monitoring = {
+    attendance: {status: 'error', new: 0, changed: 0, total: 0},
+    calendar: {status: 'error', date: schoolMonitoring.tomorrow(startedAt), events: 0, new: 0},
+  };
+  let browser;
   try {
+    browser = await puppeteerExtra.launch({
+      headless: 'new',
+      args: [
+        '--no-sandbox',
+        '--disable-setuid-sandbox',
+        '--disable-dev-shm-usage',
+        '--disable-gpu'
+      ]
+    });
+
     const isInitialBaseline = !db.prepare("SELECT 1 FROM metadata WHERE key = 'initialized'").get();
     const page = await browser.newPage();
     await page.setViewport({ width: 1280, height: 900 });
@@ -552,10 +565,34 @@ async function main() {
     insertAll();
     log(`${isInitialBaseline ? 'Baseline' : 'DB updated'}: ${newMessages.length} messages, ${newAnnouncements.length} announcements, ${changedGrades.length} grade snapshots.`);
 
+    // Attendance has its own first-run baseline; tomorrow reminders are keyed to
+    // the scheduled Warsaw date and event content, independently of first load.
+    Object.assign(counts, {messages: isInitialBaseline ? 0 : newMessages.length,
+      grades: isInitialBaseline ? 0 : changedGrades.length,
+      announcements: isInitialBaseline ? 0 : newAnnouncements.length, gradeSubjects: gradeSnapshots.length});
+    announcementIds = isInitialBaseline ? [] : newAnnouncements.map(item => item.id);
+    monitoring = await schoolMonitoring.collect(page, db, { at: loadedAt, log });
+    log(`Attendance: ${monitoring.attendance.status}; calendar: ${monitoring.calendar.status}, ${monitoring.calendar.events} tomorrow entries`);
+
     // Queue older undelivered records too. Network failures cannot roll back
     // collected school data, and grade events retain their original snapshots.
     telegram.backfill(db);
-    const delivery = await telegram.deliver(db, { log });
+    let delivery;
+    let processingError;
+    try { delivery = await telegram.deliver(db, { log }); }
+    catch (error) { processingError = error; }
+    const newlyCollectedIds = new Set(announcementIds);
+    const processedIds = delivery?.processedIds || [];
+    counts.reprocessedAnnouncements = processedIds.filter(id => !newlyCollectedIds.has(id)).length;
+    announcementIds = [...new Set([...announcementIds, ...processedIds])];
+    runSummary.enqueue(db, {
+      runId, startedAt, completedAt: loadTime.now(),
+      counts, announcementIds,
+      monitoring, processingError: Boolean(processingError),
+    });
+    await telegram.deliver(db, { log, processAnnouncements: false,
+      ...(processingError ? { kinds: ['collection_summary'] } : {}) });
+    if (processingError) throw processingError;
     if (!delivery.enabled) log('Telegram is not configured or is disabled; changes remain queued locally');
 
     // 6. Output ALL undelivered items (includes newly scraped + previously scraped but not yet delivered)
@@ -576,15 +613,25 @@ async function main() {
       log('No new items.');
     }
 
+  } catch (error) {
+    // The run ID makes this idempotent if the normal path already queued its
+    // summary before a later delivery error. Never hide the original failure.
+    try {
+      runSummary.enqueue(db, {runId, startedAt, completedAt: loadTime.now(),
+        counts, announcementIds, monitoring, processingError: true});
+      await telegram.deliver(db, {log, processAnnouncements: false, kinds: ['collection_summary']});
+    } catch (summaryError) { log(`Could not deliver failed-run summary: ${summaryError.message}`); }
+    throw error;
   } finally {
-    await browser.close();
+    if (browser) await browser.close();
     db.close();
   }
 }
 
-main().catch(err => {
+module.exports = { login, main };
+
+if (require.main === module) main().catch(err => {
   console.error(`[LibrusWatcher] Fatal: ${err.message}`);
   if (DEBUG) console.error(err.stack);
-  db.close();
   process.exit(1);
 });

@@ -1,5 +1,11 @@
 # Telegram commands and original announcements
 
+## Collection reports and school monitoring
+
+Every completed collection queues a report even when no messages or grades changed. Announcement counts distinguish exclusions, verified digest items, errors and held records; an originals availability card alone is not a digest. Held titles and a short reason remain visible. Missing sections and incomplete processing use a warning rather than a success marker.
+
+New attendance and corrected attendance records, plus tomorrow's calendar reminders, use dedicated durable notification kinds and bypass the announcement models. Their acknowledgements never mark unrelated messages or announcements delivered. The first attendance baseline is quiet. School alerts are attempted before announcement model calls. See [monitoring behavior and storage](MONITORING.md).
+
 ## Owner commands and persistent settings
 
 The listener accepts commands only from the configured owner in the configured private chat. Forwarded buttons, other chats, other senders and commands addressed to another bot cannot export school data or change preferences.

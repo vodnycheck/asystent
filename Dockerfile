@@ -22,7 +22,7 @@ WORKDIR /app
 COPY --from=dependencies /app/node_modules ./node_modules
 COPY package.json browser_worker.js query.js telegram.js telegram-cli.js \
     bot-runtime.js bot-commands.js bot-settings.js originals.js load-time.js \
-    announcement-pipeline.js llm.js llm-cli.js ./
+    announcement-pipeline.js llm.js llm-cli.js school-monitoring.js run-summary.js ./
 COPY config/announcement-policy.pl.json ./config/
 COPY prompts/extract.pl.txt prompts/filter.pl.txt prompts/summarize.pl.txt \
     prompts/translate.pl.txt prompts/verify.pl.txt prompts/repair.pl.txt \

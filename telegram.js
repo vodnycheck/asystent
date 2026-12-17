@@ -162,7 +162,7 @@ function acknowledge(db, notification) {
     db.prepare(`UPDATE grades SET delivered=1 WHERE id=? AND fingerprint=? AND NOT EXISTS (
       SELECT 1 FROM telegram_notifications WHERE kind='grade' AND source_id=? AND delivered_at IS NULL
     )`).run(notification.source_id, notification.fingerprint, notification.source_id);
-  } else {
+  } else if (['message','announcement'].includes(notification.kind)) {
     const table = notification.kind === 'message' ? 'messages' : 'announcements';
     db.prepare(`UPDATE ${table} SET delivered=1 WHERE id=?`).run(notification.source_id);
   }
@@ -197,7 +197,7 @@ async function deliver(db, { config = configFromEnv(), request, sleep = ms => ne
       }
       if (phase === 1 && originals.enabled(env) && announcementMode !== 'paused' && processAnnouncements) originals.ensureCards(db);
       const notifications = db.prepare(`SELECT * FROM telegram_notifications WHERE delivered_at IS NULL
-        AND kind ${phase === 0 ? 'IN' : 'NOT IN'} ('message','grade') ORDER BY rowid`).all();
+        AND kind ${phase === 0 ? 'IN' : 'NOT IN'} ('message','grade','school_attendance','school_calendar') ORDER BY rowid`).all();
       for (const notification of notifications) {
         if (kinds && !kinds.includes(notification.kind)) continue;
         if ((notification.kind === 'announcement' && announcementMode !== 'raw') ||
@@ -269,7 +269,7 @@ async function deliver(db, { config = configFromEnv(), request, sleep = ms => ne
     if (processingError) throw processingError;
     if (processing.failures) throw new Error(`${processing.failures} announcements could not be processed; sources and direct deliveries were preserved`);
     if (processing.review) log(`${processing.review} announcements need policy review; they were not discarded`);
-    return { enabled: true, sent };
+    return { enabled: true, sent, processedIds: processing.processedIds || [] };
   } finally {
     clearInterval(heartbeat);
     db.prepare('DELETE FROM telegram_delivery_lock WHERE id=1 AND owner=?').run(owner);
