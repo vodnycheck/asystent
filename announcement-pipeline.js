@@ -59,7 +59,7 @@ function context(env = process.env) {
   const prompts = Object.fromEntries(['extract', 'filter', 'summarize', 'translate', 'verify', 'repair', 'repair-summary'].map(stage =>
     [stage, fs.readFileSync(path.join(__dirname, 'prompts', `${stage}.pl.txt`), 'utf8').trim()]));
   const profile = { rocznik: grade, oddzial: schoolClass || null };
-  return { profile, policy, prompts, recipe: llm.hash(['announcement-pipeline-v4', profile, policy, prompts]) };
+  return { profile, policy, prompts, recipe: llm.hash(['announcement-pipeline-v6', profile, policy, prompts]) };
 }
 
 function queue(db, item) {
@@ -180,6 +180,49 @@ function inclusionHasScope(decision, profile, source = decision.audience_quotes.
   return true;
 }
 
+// Deterministic guards complement semantic verification. A model may incorrectly
+// approve a faithful-looking but time-shifted or more certain paraphrase.
+function guardedVerification(source, draft, summary, verification, evidenceQuotes) {
+  const result = { ...verification, issues_pl: [...verification.issues_pl] };
+  const flag = (field, issue) => { result[field] = false; if (!result.issues_pl.includes(issue)) result.issues_pl.push(issue); };
+  const pl = draft ? `${draft.title_pl}\n${draft.summary_pl}` : '';
+  const ru = summary ? `${summary.title_ru}\n${summary.summary_ru}` : '';
+  const plRelative = /(?<!\p{L})(?:dziś|dzisiaj|jutro|wczoraj|pojutrze|dzisiejsz\p{L}*|jutrzejsz\p{L}*|wczorajsz\p{L}*|pojutrzejsz\p{L}*)(?!\p{L})/iu;
+  const ruRelative = /(?<!\p{L})(?:сегодня(?:шн\p{L}*)?|завтра(?:шн\p{L}*)?|вчера(?:шн\p{L}*)?|послезавтра)(?!\p{L})/iu;
+  if (draft && plRelative.test(pl)) flag('draft_supported', 'Data względna nie jest zakotwiczona w dniu publikacji ogłoszenia.');
+  if (summary && ruRelative.test(ru)) flag('summary_supported', 'Rosyjska data względna przesuwa sens przy późniejszym odczycie; odnieś ją do dnia publikacji.');
+  if (draft && Array.isArray(evidenceQuotes)) {
+    const supportedNumbers = new Set((evidenceQuotes.join('\n').match(/\d+/g) || []).map(Number));
+    if ((pl.match(/\d+/g) || []).some(number => !supportedNumbers.has(Number(number)))) {
+      flag('draft_supported', 'Liczba lub data w skrócie nie ma potwierdzenia w wybranych cytatach. Wskaż cytat potwierdzający każdy termin i liczbę.');
+    }
+  }
+  const pendingDate = /(?:dokładn|konkretn|szczegółow)\p{L}*\s+(?:termin|dat)\p{L}*[^.!?\n]{0,180}(?:podan|ogłoszon|ustalon)/iu.test(source);
+  if (pendingDate && draft && !/(?:termin|dat)\p{L}*[^.!?\n]{0,100}(?:podan|ogłoszon|ustalon)|(?:szczegóły|informacje)[^.!?\n]{0,80}(?:później|po\s+feriach)/iu.test(pl)) {
+    flag('draft_supported', 'Pominięto zastrzeżenie, że dokładny termin zostanie dopiero podany. Zachowaj je w skrócie.');
+  }
+  if (pendingDate && summary && !/(?:дат|срок|время|подробност)\p{L}*[^.!?\n]{0,100}(?:сообщ|объяв|уточн|позже|позднее|после\s+каникул)/iu.test(ru)) {
+    flag('summary_supported', 'Przekład pomija informację, że dokładny termin zostanie podany później.');
+  }
+  const plUncertain = /(?<!\p{L})(?:może|mogą|możliw\p{L}*|prawdopodob\p{L}*|przypuszcz\p{L}*|zwykle|zazwyczaj|najczęściej|najczęstsz\p{L}*)(?!\p{L})/iu;
+  const causal = /przyczyn\p{L}*|spowod\p{L}*|wywoł\p{L}*|wynika\p{L}*\s+z|wyładowa\p{L}*|poraż\p{L}*/giu;
+  const uncertainCause = [...source.matchAll(causal)].some(match =>
+    plUncertain.test(source.slice(Math.max(0, match.index - 180), match.index + match[0].length + 180)));
+  if (uncertainCause && draft && /przyczyn|spowod|wywoł|wynika|wyładow|poraż/iu.test(pl) && !plUncertain.test(pl)) {
+    flag('draft_supported', 'Ogólne lub możliwe wyjaśnienie przyczyny zmieniono w pewne wyjaśnienie konkretnego zdarzenia. Zachowaj niepewność i przypisanie źródłu.');
+  }
+  if (uncertainCause && summary && /причин|вызва|из-за|разряд|пораж|удар.*ток/iu.test(ru) &&
+      !/(?<!\p{L})(?:возможно|возможн\p{L}*|может|могут|вероят\p{L}*|предполож\p{L}*|обычно|чаще\s+всего|наиболее\s+част\p{L}*|как\s+правило)(?!\p{L})/iu.test(ru)) {
+    flag('summary_supported', 'Przekład wzmacnia niepewne lub ogólne wyjaśnienie przyczyny; zachowaj modalność źródła.');
+  }
+  if (draft && summary) {
+    const ordinary = new Set(['DLA','NIE','TAK','KTO','JAK','OD','DO','NA','PO','ZA','WE','ZE','TO','CO','ORAZ','LUB']);
+    const initials = [...new Set(pl.match(/(?<![\p{L}\d])[A-Z][A-Z0-9]{1,3}(?![\p{L}\d])/gu) || [])].filter(value => !ordinary.has(value));
+    if (initials.some(value => !ru.includes(value))) flag('summary_supported', 'Zmieniono lub pominięto skrót zapisany łacińskimi inicjałami; zachowaj go dosłownie.');
+  }
+  return result;
+}
+
 function createClients(db, { env = process.env, log = () => {} } = {}) {
   const client = llm.createClient(db, { env, log });
   const verification = env.ANNOUNCEMENT_VERIFY_BACKEND || 'same';
@@ -282,6 +325,7 @@ async function analyze(db, item, { client, verifyClient = client, audienceClient
     summary: summary ? { title_ru: summary.title_ru, summary_ru: summary.summary_ru } : null });
   let verification = await verifyClient.run({ runId, stage: 'verify', system: ctx.prompts.verify,
     input: verifyInput(), schema: schemas.verify });
+  verification = guardedVerification(source, draft, summary, verification, draft ? resolveQuotes(draft.evidence_quote_ids, evidence) : []);
   if (verification.decision_supported && (!verification.draft_supported || !verification.summary_supported) && summary) {
     const initial = verification;
     if (!verification.draft_supported) {
@@ -298,6 +342,7 @@ async function analyze(db, item, { client, verifyClient = client, audienceClient
     }
     verification = await verifyClient.run({ runId, stage: 'verify_corrected', system: ctx.prompts.verify,
       input: verifyInput(), schema: schemas.verify });
+    verification = guardedVerification(source, draft, summary, verification, draft ? resolveQuotes(draft.evidence_quote_ids, evidence) : []);
     decision.initial_verification = initial;
   }
   if (!verification.decision_supported || !verification.draft_supported || !verification.summary_supported || verification.issues_pl.length) {
@@ -378,4 +423,4 @@ function markDelivered(db, digestId) {
   db.prepare('UPDATE announcements SET delivered=1 WHERE id IN (SELECT source_id FROM announcement_digest_sources WHERE digest_id=?)').run(digestId);
 }
 
-module.exports = { audienceEvidence, scopeFor, initialize, mode, context, queue, splitBytes, schemas, exclusionHasScope, inclusionHasScope, createClients, analyze, prepare, queueDigest, digestText, markDelivered };
+module.exports = { guardedVerification, audienceEvidence, scopeFor, initialize, mode, context, queue, splitBytes, schemas, exclusionHasScope, inclusionHasScope, createClients, analyze, prepare, queueDigest, digestText, markDelivered };

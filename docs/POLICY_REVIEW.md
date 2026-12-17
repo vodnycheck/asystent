@@ -45,3 +45,9 @@ After editing a policy or prompt, run a private preview again. Pending work uses
 - Explicit local mode makes no cloud calls and holds scope it cannot safely establish. No held item is silently discarded, and no uncertain summary is labelled as a verified digest.
 
 These are implemented safety/interpretation rules, not a claim that every real announcement has a determinable audience. The parent's editorial approval of the overall policy remains pending.
+
+## Summary fidelity changes (recipe v5)
+
+Relative “today/tomorrow/yesterday” must refer to the original publication day, not the day of a later run. Use publication-relative wording rather than guessing a year or computing a date. Preserve source uncertainty: a usual or possible explanation must not become the established cause of a particular event, even when attributed to the school. Preserve institutional Latin initials literally during translation. Generic code checks augment model verification and use its existing single correction/recheck cycle; unresolved issues remain held.
+
+The final auto spot-check was not fully accepted: an exact-date qualification was omitted and the stated date lacked a selected evidence quote. Recipe v6 adds deterministic guards for both gaps and preserves the single repair limit. New live auto validation is a remaining task; the corrected cloud preview is separate.

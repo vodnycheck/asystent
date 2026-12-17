@@ -462,3 +462,81 @@ test('generic headings and explicit outing continuation are not mistaken for mix
   assert.equal(pipeline.scopeFor('Wyjście\nKlasa 4a wychodzi do kina. Wyjście o 9:00.', profile).scope, 'other_only');
   assert.equal(pipeline.scopeFor('Wyjście\nKlasa 4a wychodzi do kina. Pływanie jest odwołane.', profile).reason, 'mixed_actions');
 });
+
+test('deterministic date guard rejects replay-shifting relative words even when model verification approves', () => {
+  const approved = { decision_supported: true, draft_supported: true, summary_supported: true, issues_pl: [] };
+  const result = pipeline.guardedVerification('Dzisiaj znaleziono przedmiot.',
+    { title_pl: 'Informacja', summary_pl: 'Dzisiaj znaleziono przedmiot.' },
+    { title_ru: 'Информация', summary_ru: 'Сегодня нашли предмет.' }, approved);
+  assert.equal(result.draft_supported, false); assert.equal(result.summary_supported, false);
+  const anchored = pipeline.guardedVerification('Dzisiaj znaleziono przedmiot.',
+    { title_pl: 'Informacja', summary_pl: 'W dniu publikacji ogłoszenia znaleziono przedmiot.' },
+    { title_ru: 'Информация', summary_ru: 'В день публикации объявления нашли предмет.' }, approved);
+  assert.deepEqual(anchored, approved);
+  assert.equal(approved.issues_pl.length, 0);
+});
+
+test('deterministic guards retain uncertainty in causal explanations and Latin institutional initials', () => {
+  const approved = { decision_supported: true, draft_supported: true, summary_supported: true, issues_pl: [] };
+  const source = 'Takie opóźnienia najczęściej mogą wynikać z awarii; nie ustalono przyczyny tego zdarzenia.';
+  const collapsed = pipeline.guardedVerification(source,
+    { title_pl: 'Informacja ABC', summary_pl: 'Awaria spowodowała opóźnienie.' },
+    { title_ru: 'Информация АБЦ', summary_ru: 'Авария вызвала задержку.' }, approved);
+  assert.equal(collapsed.draft_supported, false); assert.equal(collapsed.summary_supported, false);
+  assert.equal(collapsed.issues_pl.length, 3);
+  const faithful = pipeline.guardedVerification(source,
+    { title_pl: 'Informacja ABC', summary_pl: 'Według autora awaria może powodować podobne opóźnienia; nie ustalono przyczyny tego zdarzenia.' },
+    { title_ru: 'Информация ABC', summary_ru: 'По словам автора, авария может вызывать подобные задержки; причина этого случая не установлена.' }, approved);
+  assert.deepEqual(faithful, approved);
+});
+
+test('code-detected causal collapse enters the existing single repair cycle despite an approving model', async t => {
+  const db = fixture(t); const stages = [];
+  const item = { ...source, content: 'Komunikat dla wszystkich rodziców. Najczęściej takie opóźnienia mogą wynikać z awarii. Nie ustalono przyczyny tego zdarzenia.' };
+  const base = model({ item });
+  const client = { run: async task => {
+    stages.push(task.stage); let result;
+    if (task.stage === 'summarize') result = { title_pl: 'Opóźnienie', summary_pl: 'Awaria spowodowała opóźnienie.', evidence_quote_ids: ['q2'] };
+    else if (task.stage === 'translate') result = { title_ru: 'Задержка', summary_ru: 'Авария вызвала задержку.' };
+    else if (task.stage === 'repair_summary') {
+      assert.ok(task.input.uwagi_recenzenta.some(issue => /przyczyny/.test(issue)));
+      result = { title_pl: 'Informacja', summary_pl: 'Według autora awaria może powodować podobne opóźnienia; przyczyny tego zdarzenia nie ustalono.', evidence_quote_ids: ['q2'] };
+    } else if (task.stage === 'translate_corrected') result = { title_ru: 'Информация', summary_ru: 'По словам автора, авария может вызывать подобные задержки; причина этого случая не установлена.' };
+    else return base.run(task);
+    llm.validateSchema(task.schema, result); task.validate?.(result); return result;
+  } };
+  const result = await pipeline.analyze(db, item, { client, ctx: pipeline.context(env), runId: 'causal-code-repair' });
+  assert.equal(result.status, 'ready');
+  assert.equal(result.decision.initial_verification.draft_supported, false);
+  assert.ok(stages.includes('repair_summary')); assert.ok(stages.includes('verify_corrected'));
+});
+
+
+test('date guards also reject inflected relative adjectives in Polish and Russian', () => {
+  const approved = { decision_supported: true, draft_supported: true, summary_supported: true, issues_pl: [] };
+  for (const word of ['Dzisiejsze', 'jutrzejszego', 'wczorajszych', 'pojutrzejszym']) {
+    assert.equal(pipeline.guardedVerification('Źródło', { title_pl: word, summary_pl: 'Informacja.' }, null, approved).draft_supported, false);
+  }
+  for (const word of ['сегодняшние', 'завтрашнего', 'вчерашних']) {
+    assert.equal(pipeline.guardedVerification('Źródło', null, { title_ru: word, summary_ru: 'Информация.' }, approved).summary_supported, false);
+  }
+});
+
+test('numeric facts require their own selected source evidence', () => {
+  const approved = {decision_supported:true,draft_supported:true,summary_supported:true,issues_pl:[]};
+  const draft = {title_pl:'Konkurs',summary_pl:'Etap odbędzie się 1-5.03.2027.'};
+  const bad = pipeline.guardedVerification('Termin 1-5.03.2027.',draft,null,approved,['Uczniowie klasy 2.']);
+  assert.equal(bad.draft_supported,false);
+  assert.equal(pipeline.guardedVerification('Termin 1-5.03.2027.',draft,null,approved,['Termin 1-5.03.2027.']).draft_supported,true);
+});
+
+test('pending exact-date qualification survives both shortening and translation', () => {
+  const approved = {decision_supported:true,draft_supported:true,summary_supported:true,issues_pl:[]};
+  const source='Etap odbędzie się 1-5.03.2027 (dokładny termin zostanie podany po feriach).';
+  const bad=pipeline.guardedVerification(source,{title_pl:'Konkurs',summary_pl:'Etap odbędzie się 1-5.03.2027.'},
+    {title_ru:'Конкурс',summary_ru:'Этап состоится 1–5 марта 2027 года.'},approved,[source]);
+  assert.equal(bad.draft_supported,false);assert.equal(bad.summary_supported,false);
+  const good=pipeline.guardedVerification(source,{title_pl:'Konkurs',summary_pl:'Etap odbędzie się 1-5.03.2027; dokładny termin zostanie podany po feriach.'},
+    {title_ru:'Конкурс',summary_ru:'Этап состоится 1–5 марта 2027 года; точную дату сообщат после каникул.'},approved,[source]);
+  assert.deepEqual(good,approved);
+});
