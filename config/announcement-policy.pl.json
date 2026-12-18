@@ -1,5 +1,5 @@
 {
-  "version": "librus-policy-v3",
+  "version": "librus-policy-v4-binary",
   "opis": "Zasady wyboru ogłoszeń dla rodzica. Docelowy rocznik i ewentualny oddział pochodzą wyłącznie z profilu przekazanego w danych wejściowych.",
   "uwzglednij": [
     "Komunikaty do wszystkich rodziców lub całej szkoły.",
@@ -16,7 +16,7 @@
     "Zakres ogólnoszkolny ma pierwszeństwo, nawet jeśli w tekście są wymienione również inne klasy.",
     "Praktyczny temat sam w sobie nie wystarcza: jeśli komunikat dotyczy wyłącznie innej klasy, pomiń go.",
     "Jeżeli profil nie określa litery oddziału, nie zakładaj żadnej litery; uwzględniaj cały wskazany rocznik.",
-    "Brak informacji o adresatach nie jest dowodem, że ogłoszenie jest nieistotne. Niejednoznaczność oznacz jako review i podaj przyczynę; nie odrzucaj jej po cichu.",
+    "Brak informacji o adresatach nie jest dowodem, że ogłoszenie jest nieistotne. W razie niejednoznaczności wybierz include i wyjaśnij ją w reason_pl; nie odrzucaj ogłoszenia po cichu.",
     "Klasa osoby wspomnianej w treści nie jest automatycznie klasą odbiorców. Nazwa zajęć nie określa klasy. W komunikacie złożonym sprawdź osobno zakres każdej części; nie wykluczaj całości na podstawie tylko jednej części.",
     "Rocznik w profilu oznacza numer klasy, nie wiek. Lista laureatów lub klasa pojedynczej osoby nie potwierdza pełnego zakresu uczestników konkursu; nie wykluczaj na tej podstawie."
   ]

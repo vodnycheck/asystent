@@ -14,7 +14,7 @@ async function main() {
   const env = { ...process.env };
   const backendIndex = args.indexOf('--backend');
   const backendOverride = backendIndex === -1 ? undefined : args[backendIndex + 1];
-  if (backendIndex !== -1 && !['auto','local','cloud'].includes(backendOverride)) throw new Error('Specify --backend local, cloud or auto');
+  if (backendIndex !== -1 && !['local','cloud'].includes(backendOverride)) throw new Error('Specify --backend local or cloud');
   const db = new Database(env.LIBRUS_DB_PATH || path.join(__dirname, 'librus.db'));
   try {
     telegram.initialize(db);
@@ -23,11 +23,10 @@ async function main() {
     if (command === 'status') {
       const config = llm.settings(env);
       console.log(JSON.stringify({ mode: pipeline.mode(env), profile: pipeline.context(env).profile,
-        backend: config.mode, localModel: config.localModel, cloudModels: [config.primary, config.fallback],
-        verificationBackend: config.mode === 'local' ? 'local' : (env.ANNOUNCEMENT_VERIFY_BACKEND || 'same'),
+        backend: config.mode, localModel: config.localModel, cloudModel: config.primary,
         cloudConfigured: !!config.key, maxCostUsd: config.maxCost,
         jobs: db.prepare('SELECT status,count(*) count FROM announcement_jobs GROUP BY status').all(),
-        held: db.prepare("SELECT source_id,status,error,decision_json FROM announcement_jobs WHERE status IN ('review','error')").all(),
+        held: db.prepare("SELECT source_id,status,error,error_stage,workflow_version,decision_json FROM announcement_jobs WHERE status IN ('review','error')").all(),
         usage: db.prepare(`SELECT provider,model,status,count(*) attempts,
           sum(json_extract(usage_json,'$.cost_usd')) reported_cost_usd,
           sum(reserved_usd) reserved_usd FROM llm_attempts GROUP BY provider,model,status`).all(),
@@ -60,11 +59,11 @@ async function main() {
       // Processing queues the digest; only telegram.sh deliver sends it.
     } else if (command === 'requeue') {
       if (!args[0] || args[0].startsWith('--')) throw new Error('Specify one held or excluded source ID');
-      const changed = db.prepare(`UPDATE announcement_jobs SET status='pending',error=NULL,updated_at=datetime('now')
+      const changed = db.prepare(`UPDATE announcement_jobs SET status='pending',error=NULL,error_stage=NULL,decision_json=NULL,draft_json=NULL,summary_json=NULL,recipe_hash=NULL,workflow_version=2,updated_at=datetime('now')
         WHERE source_id=? AND status IN ('review','error','excluded') AND digest_id IS NULL`).run(args[0]).changes;
       if (!changed) throw new Error('No eligible source found; queued/sent digests cannot be rewritten');
       console.log(JSON.stringify({ requeued: args[0] }));
-    } else throw new Error('Commands: status, preview [--limit N | --id source-id] [--backend local|cloud|auto], process, requeue <source-id>');
+    } else throw new Error('Commands: status, preview [--limit N | --id source-id] [--backend local|cloud], process, requeue <source-id>');
   } finally { db.close(); }
 }
 

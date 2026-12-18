@@ -32,16 +32,14 @@ function positive(env, name, fallback) {
 }
 
 function settings(env = process.env) {
-  const mode = env.SUMMARY_BACKEND || 'auto';
-  if (!['auto', 'local', 'cloud'].includes(mode)) throw new Error('SUMMARY_BACKEND must be auto, local or cloud');
+  const mode = env.SUMMARY_BACKEND === 'openrouter' ? 'cloud' : (env.SUMMARY_BACKEND || 'cloud');
+  if (!['local', 'cloud'].includes(mode)) throw new Error('SUMMARY_BACKEND must be local or cloud (OpenRouter); automatic mode is no longer supported');
   const url = new URL(env.OLLAMA_URL || 'http://172.17.0.1:11434');
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('Invalid OLLAMA_URL');
   return {
     mode, url: url.href.replace(/\/$/, ''), localModel: env.OLLAMA_SUMMARY_MODEL || 'qwen3:8b',
     primary: env.OPENROUTER_SUMMARY_MODEL || 'google/gemini-3.8-flash',
-    fallback: env.OPENROUTER_SUMMARY_FALLBACK_MODEL || 'anthropic/claude-sonnet-5.5',
     key: env.OPENROUTER_API_KEY || '',
-    threshold: positive(env, 'SUMMARY_LOCAL_MAX_BYTES', 20000),
     maxCost: positive(env, 'OPENROUTER_SUMMARY_MAX_COST_USD', 2),
     inputPrice: positive(env, 'OPENROUTER_SUMMARY_MAX_INPUT_PRICE', 2),
     outputPrice: positive(env, 'OPENROUTER_SUMMARY_MAX_OUTPUT_PRICE', 10),
@@ -78,7 +76,7 @@ function createClient(db, { env = process.env, fetchImpl = globalThis.fetch, log
     const user = JSON.stringify(input);
     const bytes = Buffer.byteLength(system + user) + Buffer.byteLength(JSON.stringify(schema)) + 1024;
     const cacheId = hash([stage, system, input, schema, config.mode, config.url, config.localModel,
-      config.primary, config.fallback, config.threshold, config.revision]);
+      config.primary, config.revision]);
     const cached = db.prepare('SELECT * FROM llm_stage_cache WHERE id=?').get(cacheId);
     if (cached) {
       const result = JSON.parse(cached.result_json);
@@ -87,9 +85,8 @@ function createClient(db, { env = process.env, fetchImpl = globalThis.fetch, log
       return result;
     }
     db.prepare('INSERT OR IGNORE INTO llm_runs (id,max_cost_usd) VALUES (?,?)').run(runId, config.maxCost);
-    let routes = [];
-    if (config.mode === 'local' || (config.mode === 'auto' && bytes <= config.threshold)) routes.push(['ollama', config.localModel]);
-    if (config.mode !== 'local' && config.key) routes.push(...[...new Set([config.primary, config.fallback])].map(model => ['openrouter', model]));
+    const routes = config.mode === 'local' ? [['ollama', config.localModel]] :
+      (config.key ? [['openrouter', config.primary]] : []);
     if (!routes.length) throw new LLMError('OpenRouter is required for this route but no API key is configured', false);
     let lastError;
     for (const [provider, model] of routes) {

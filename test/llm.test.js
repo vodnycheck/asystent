@@ -6,7 +6,7 @@ const llm = require('../llm');
 
 const schema = { type: 'object', properties: { text: { type: 'string' } }, required: ['text'], additionalProperties: false };
 const task = { runId: 'batch', stage: 'test', system: 'Polska instrukcja', input: { source: 'Dane' }, schema };
-const baseEnv = { SUMMARY_BACKEND: 'auto', OPENROUTER_API_KEY: 'test-secret', OPENROUTER_SUMMARY_MODEL: 'primary', OPENROUTER_SUMMARY_FALLBACK_MODEL: 'fallback' };
+const baseEnv = { SUMMARY_BACKEND: 'cloud', OPENROUTER_API_KEY: 'test-secret', OPENROUTER_SUMMARY_MODEL: 'primary', OPENROUTER_SUMMARY_FALLBACK_MODEL: 'fallback' };
 const success = (cloud = false, text = '{"text":"ok"}') => ({ ok: true, json: async () => cloud ? {
   model: 'actual-model', choices: [{ finish_reason: 'stop', message: { content: text } }], usage: { prompt_tokens: 80, completion_tokens: 10, cost: 0.0001 },
 } : { model: 'local', done: true, done_reason: 'stop', message: { content: text }, prompt_eval_count: 70, eval_count: 9 } });
@@ -25,18 +25,22 @@ test('local is private, strict, and cached across client restarts', async t => {
   assert.equal(db.prepare('SELECT provider FROM llm_stage_cache').get().provider, 'ollama');
 });
 
-test('auto falls back after local HTTP failure with the entire original input', async t => {
+test('automatic mode is rejected before any request', t => {
+  const db = fixture(t);
+  assert.throws(() => llm.createClient(db, { env: { ...baseEnv, SUMMARY_BACKEND: 'auto' } }), /automatic mode is no longer supported/);
+});
+
+test('cloud uses only its selected model and strict output schema', async t => {
   const db = fixture(t); const requests = [];
   const client = llm.createClient(db, { env: baseEnv, fetchImpl: async (url, request) => {
-    requests.push(JSON.parse(request.body));
-    return url.includes('/api/chat') ? rejected(404) : success(true);
+    assert.ok(url.includes('openrouter.ai'));
+    requests.push(JSON.parse(request.body)); return success(true);
   } });
   await client.run(task);
-  assert.equal(requests.length, 2);
-  assert.deepEqual(requests[0].messages, requests[1].messages);
-  assert.equal(requests[1].provider.allow_fallbacks, false);
-  assert.equal(requests[1].temperature, undefined);
-  assert.equal(requests[1].response_format.json_schema.strict, true);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].model, 'primary');
+  assert.equal(requests[0].provider.allow_fallbacks, false);
+  assert.equal(requests[0].response_format.json_schema.strict, true);
 });
 
 test('local failure never calls cloud in explicit local mode', async t => {
@@ -58,24 +62,24 @@ test('large input goes directly to cloud without truncation', async t => {
   await client.run({ ...task, input: { source } }); assert.equal(calls, 1);
 });
 
-test('cloud fallback is bounded and paid failures are not replayed after restart', async t => {
+test('cloud failures never switch model and paid failures are not replayed after restart', async t => {
   const db = fixture(t); let calls = 0;
   const options = { env: { ...baseEnv, SUMMARY_BACKEND: 'cloud' }, fetchImpl: async () => { calls++; return rejected(503); } };
   await assert.rejects(llm.createClient(db, options).run(task), /503/);
   await assert.rejects(llm.createClient(db, options).run(task), /already recorded/);
-  assert.equal(calls, 2);
+  assert.equal(calls, 1);
   assert.equal(db.prepare('SELECT sum(reserved_usd)>0 reserved FROM llm_attempts').get().reserved, 1);
 });
 
-test('one eligible cloud failure uses the configured fallback and retains both cost reservations', async t => {
+test('configured legacy fallback never changes the explicitly selected cloud model', async t => {
   const db = fixture(t); const models = [];
-  const client = llm.createClient(db, { env: { ...baseEnv, SUMMARY_BACKEND: 'cloud' }, fetchImpl: async (url, request) => {
-    const model = JSON.parse(request.body).model; models.push(model);
-    return model === 'primary' ? rejected(503) : success(true);
+  const client = llm.createClient(db, { env: baseEnv, fetchImpl: async (url, request) => {
+    assert.ok(url.includes('openrouter.ai'));
+    models.push(JSON.parse(request.body).model); return rejected(503);
   } });
-  assert.deepEqual(await client.run(task), { text: 'ok' });
-  assert.deepEqual(models, ['primary', 'fallback']);
-  assert.equal(db.prepare('SELECT count(*) n FROM llm_attempts WHERE reserved_usd>0').get().n, 2);
+  await assert.rejects(client.run(task), /503/);
+  assert.deepEqual(models, ['primary']);
+  assert.equal(db.prepare('SELECT count(*) n FROM llm_attempts WHERE reserved_usd>0').get().n, 1);
 });
 
 test('authentication and billing errors never trigger fallback, including on restart', async t => {

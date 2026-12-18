@@ -24,9 +24,7 @@ COPY package.json browser_worker.js query.js telegram.js telegram-cli.js \
     bot-runtime.js bot-commands.js bot-settings.js originals.js load-time.js \
     announcement-pipeline.js llm.js llm-cli.js school-monitoring.js run-summary.js grades.js ./
 COPY config/announcement-policy.pl.json ./config/
-COPY prompts/extract.pl.txt prompts/filter.pl.txt prompts/summarize.pl.txt \
-    prompts/translate.pl.txt prompts/verify.pl.txt prompts/repair.pl.txt \
-    prompts/repair-summary.pl.txt ./prompts/
+COPY prompts/filter.pl.txt prompts/summarize.pl.txt prompts/translate.pl.txt ./prompts/
 COPY docker/entrypoint.sh /usr/local/bin/librus-entrypoint
 RUN chmod 0555 /usr/local/bin/librus-entrypoint
 USER node
