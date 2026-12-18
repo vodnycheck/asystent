@@ -19,6 +19,7 @@
 !llm-cli.js
 !school-monitoring.js
 !run-summary.js
+!grades.js
 !config/
 config/**
 !config/announcement-policy.pl.json

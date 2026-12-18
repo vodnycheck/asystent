@@ -38,6 +38,7 @@ function build(db, report) {
     `Оценки: ${resultCount(counts.grades, 'изменений по предметам')}${Number.isInteger(counts.gradeSubjects) ? `; проверено предметов ${counts.gradeSubjects}` : ''}.`,
     `Объявления: ${resultCount(counts.announcements, 'новых')}.`];
   if (counts.reprocessedAnnouncements) lines.push(`Повторно обработано ранее полученных объявлений: ${counts.reprocessedAnnouncements}.`);
+  if (counts.gradeRepairs) lines.push(`После исправления считывания восстановлены полные списки оценок по предметам: ${counts.gradeRepairs}. Это не число новых оценок.`);
   if (jobs.length) {
     lines.push(`Обработка объявлений: подготовлено для дайджеста ${['ready','queued','sent'].reduce((n,s) => n + (states[s] || 0), 0)}, исключено ${states.excluded || 0}, требуют проверки ${states.review || 0}, ошибок ${states.error || 0}.`);
     const pending = ['pending','processing'].reduce((n,s) => n + (states[s] || 0), 0);

@@ -10,6 +10,7 @@ const telegram = require('./telegram');
 const loadTime = require('./load-time');
 const schoolMonitoring = require('./school-monitoring');
 const runSummary = require('./run-summary');
+const { gradesDOM, gradeChanges, PARSER_VERSION } = require('./grades');
 puppeteerExtra.use(StealthPlugin());
 
 // --- Config ---
@@ -458,32 +459,7 @@ async function scrapeGrades(page) {
   if (!(await page.$('table.decorated.stretch.newSchemaGradesByStudentTable'))) {
     throw new Error('Grades table was not found; the session may have expired or Librus changed its page layout');
   }
-  const grades = await page.evaluate(() => {
-    const table = document.querySelector('table.decorated.stretch.newSchemaGradesByStudentTable');
-    if (!table) return [];
-
-    return [...table.querySelectorAll('tbody tr.studentRow')].flatMap(row => {
-      const userId = row.getAttribute('data-user_id');
-      const subjectId = row.getAttribute('data-subject_id');
-      const cells = [...row.querySelectorAll(':scope > td')];
-      if (!userId || !subjectId || cells.length < 3) return [];
-
-      const subject = (cells[1].innerText || '').trim();
-      const gradeLinks = [...cells[2].querySelectorAll('a.ocena')];
-      const gradeNodes = gradeLinks.length ? gradeLinks : [...cells[2].querySelectorAll('.grade-box')];
-      const values = gradeNodes.map(node => (node.innerText || node.textContent || '').trim()).filter(Boolean);
-      const summary = cells[3] ? (cells[3].innerText || '').trim() : '';
-      if (!subject || (!values.length && !summary)) return [];
-
-      return [{
-        id: `grade-${userId}-${subjectId}`,
-        userId,
-        subjectId,
-        subject,
-        values: { grades: values, summary },
-      }];
-    });
-  });
+  const grades = await page.evaluate(gradesDOM);
 
   log(`Found ${grades.length} grade summaries`);
   return grades.map(grade => ({
@@ -497,7 +473,7 @@ async function scrapeGrades(page) {
 async function main() {
   const startedAt = loadTime.now();
   const runId = crypto.randomUUID();
-  const counts = { messages: null, grades: null, announcements: null, gradeSubjects: null };
+  const counts = { messages: null, grades: null, gradeRepairs: null, announcements: null, gradeSubjects: null };
   let announcementIds = [];
   let monitoring = {
     attendance: {status: 'error', new: 0, changed: 0, total: 0},
@@ -537,7 +513,8 @@ async function main() {
 
     // 4. Capture current grade snapshots; emit only subjects whose snapshot changed.
     const gradeSnapshots = await scrapeGrades(page);
-    const changedGrades = gradeSnapshots.filter(g => stmts.gradeById.get(g.id)?.fingerprint !== g.fingerprint);
+    const parserVersion = db.prepare("SELECT value FROM metadata WHERE key = 'grades_parser_version'").get()?.value;
+    const changedGrades = gradeChanges(gradeSnapshots, id => stmts.gradeById.get(id), parserVersion, isInitialBaseline);
     log(`Changed grade summaries: ${changedGrades.length}`);
 
     // 5. Insert new items into DB first (so they're available for undelivered query)
@@ -561,6 +538,7 @@ async function main() {
         telegram.enqueue(db, { messages: newMessages, announcements: newAnnouncements, grades: changedGrades });
       }
       db.prepare("INSERT INTO metadata (key, value) VALUES ('initialized', datetime('now')) ON CONFLICT(key) DO NOTHING").run();
+      db.prepare("INSERT INTO metadata (key, value) VALUES ('grades_parser_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(PARSER_VERSION);
     });
     insertAll();
     log(`${isInitialBaseline ? 'Baseline' : 'DB updated'}: ${newMessages.length} messages, ${newAnnouncements.length} announcements, ${changedGrades.length} grade snapshots.`);
@@ -568,7 +546,8 @@ async function main() {
     // Attendance has its own first-run baseline; tomorrow reminders are keyed to
     // the scheduled Warsaw date and event content, independently of first load.
     Object.assign(counts, {messages: isInitialBaseline ? 0 : newMessages.length,
-      grades: isInitialBaseline ? 0 : changedGrades.length,
+      grades: isInitialBaseline ? 0 : changedGrades.filter(grade => !grade.parserRepair).length,
+      gradeRepairs: isInitialBaseline ? 0 : changedGrades.filter(grade => grade.parserRepair).length,
       announcements: isInitialBaseline ? 0 : newAnnouncements.length, gradeSubjects: gradeSnapshots.length});
     announcementIds = isInitialBaseline ? [] : newAnnouncements.map(item => item.id);
     monitoring = await schoolMonitoring.collect(page, db, { at: loadedAt, log });

@@ -8,6 +8,13 @@ const telegram = require('../telegram');
 const config = { token: '123:TEST_TOKEN', chatId: '456' };
 const noSleep = async () => {};
 
+test('parser repairs are explicitly labelled rather than presented as new grades', () => {
+  const text = telegram.formatNotification('grade', { subject:'Synthetic subject', parserRepair:true, values:{grades:['+','B']} });
+  assert.match(text,/Восстановлен полный список/);
+  assert.match(text,/не список только новых оценок/);
+  assert.match(text,/\+, B/);
+});
+
 function fixture(t) {
   const db = new Database(':memory:');
   db.exec(`

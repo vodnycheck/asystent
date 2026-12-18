@@ -32,3 +32,13 @@ Calendar records and reminders are separate from announcements and bypass LLM re
 The Docker image contains only code and public configuration. The live SQLite database, school text, collection logs, reviews and backups stay in the private `docker-data` mount. Secrets remain runtime-mounted files and must not enter source control or the image.
 
 After changing the collector, rebuild the image and recreate the bot so both use the same notification handlers. Back up SQLite before schema changes. Run synthetic tests, validate the selectors against a live authenticated read, then exercise the installed collection path and inspect both delivery checkpoints and section results. See [Docker operations](DOCKER.md), [selectors](SITE_SELECTORS.md) and [Telegram operations](TELEGRAM.md).
+
+## Grade parser correction (2026-12-18)
+
+A live DOM comparison found that rows can mix clickable `a.ocena` marks and plain `.grade-box` letter grades. The previous anchor-first fallback skipped plain grades whenever any clickable mark existed in the same row. The corrected extractor unions both representations in document order and removes nested duplicates; an empty/malformed table is a visible failure.
+
+The first collection using the corrected parser marks changed existing snapshots as parser repairs, queues explicitly labelled restored full lists and records its parser version in the same SQLite transaction. Those repairs are counted separately from ordinary subject changes. The first baseline of a new database remains quiet. Old snapshot differences must not be presented as newly entered grades.
+
+The current storage still uses subject snapshots rather than individually dated grade events. It detects changed value lists, but it does not yet preserve the date and stable ID of each individual grade in the primary source schema.
+
+Validation for the correction passed all 158 portable tests in the final Docker image, including five Chromium grade-layout cases and two parser-version migration cases. The full host run passed 163 tests, with nine Chromium-only cases skipped there. The read-only live comparison confirmed mixed clickable/plain grade representations; source rows and Telegram delivery were not changed during that probe.

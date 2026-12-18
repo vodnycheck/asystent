@@ -42,7 +42,8 @@ function formatNotification(kind, item) {
       item.content || item.summary || '(без текста)', item.link ? `\n${item.link}` : ''].join('\n').trim();
   }
   const values = item.values || JSON.parse(item.values_json || item.valuesJson || '{}');
-  return ['📊 Изменение оценок Librus', `Предмет: ${item.subject}`,
+  return [item.parserRepair ? '📊 Восстановлен полный список оценок Librus' : '📊 Изменение оценок Librus',
+    ...(item.parserRepair ? ['Исправлено считывание сайта. В списке могут быть ранее пропущенные оценки; это не список только новых оценок.'] : []), `Предмет: ${item.subject}`,
     `Текущие оценки: ${(values.grades || []).join(', ') || values.summary || 'нет оценок'}`].join('\n');
 }
 

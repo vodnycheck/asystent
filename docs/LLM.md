@@ -70,3 +70,5 @@ The private merged report retains five ready candidates, five exclusions and fou
 To reproduce a review, take a consistent SQLite backup first, point `LIBRUS_DB_PATH` and `LIBRUS_REVIEW_DIR` at private scratch locations, and use `llm.sh preview --id <source-id> --backend cloud` (or `auto`) for the exact source IDs retained in the private report. Preserve each output separately. The preview command writes only evaluation/cache data in that scratch database; do not use `process` or `requeue` for a read-only comparison. Never publish real source IDs, originals, candidates, caches or reports in this public repository.
 
 Recipe v6 also rejects dates/numbers absent from the draft's selected evidence and omissions of a source qualification that the exact date will be announced later. These checks enter the same single repair/recheck cycle. A live auto example exposed these gaps after model approval; do not treat that earlier auto result as independently accepted.
+
+See [announcement flow diagram](ANNOUNCEMENT_FLOW.md) for the processing branches and Telegram delivery path.
