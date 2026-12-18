@@ -1,3 +1,11 @@
+# Current runtime contract (2026-12-18)
+
+The user replaced the earlier complex announcement pipeline with exactly three sequential batch phases: binary filtering with saved Polish reason, Polish shortening, then Russian translation. The script assembles the digest. There is no active semantic review category, extraction, verification or repair stage.
+
+Only explicit local or OpenRouter backends remain. Legacy auto preferences migrate to OpenRouter; the private runtime environment is explicitly cloud. Two per-check buttons export excluded originals with reasons or all originals. Old job history and sent delivery checkpoints remain preserved; historical held jobs are not silently resent.
+
+The sections below retain earlier plans and validation history. Statements about auto routing, review guards and multi-stage verification describe superseded implementations.
+
 # Project plan
 
 ## Current milestone: reliable local monitoring

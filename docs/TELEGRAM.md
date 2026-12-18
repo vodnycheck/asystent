@@ -2,7 +2,7 @@
 
 ## Collection reports and school monitoring
 
-Every completed collection queues a report even when no messages or grades changed. Announcement counts distinguish exclusions, verified digest items, errors and held records; an originals availability card alone is not a digest. Held titles and a short reason remain visible. Missing sections and incomplete processing use a warning rather than a success marker.
+Every completed collection queues a report even when no messages or grades changed. Announcement counts distinguish exclusions, digest items and technical errors; an originals availability card alone is not a digest. Processing errors remain visible; exclusion reasons are available in the excluded-originals export. Missing sections and incomplete processing use a warning rather than a success marker.
 
 New attendance and corrected attendance records, plus tomorrow's calendar reminders, use dedicated durable notification kinds and bypass the announcement models. Their acknowledgements never mark unrelated messages or announcements delivered. The first attendance baseline is quiet. School alerts are attempted before announcement model calls. See [monitoring behavior and storage](MONITORING.md).
 
@@ -13,21 +13,20 @@ The listener accepts commands only from the configured owner in the configured p
 | Command | Result |
 | --- | --- |
 | `/help`, `/start` | Russian command reference |
-| `/model` | Effective processing mode, model names and verification route |
-| `/model local` | All announcement stages use the configured local model; no cloud fallback or cloud verification |
+| `/model` | Effective explicit backend and model name |
+| `/model local` | All three stages use the configured local model; no provider fallback |
 | `/model openrouter` | Announcement processing uses OpenRouter (`cloud` internally) |
-| `/model auto` | Routing follows local limits, cloud fallback and configured verification |
 | `/model default` | Delete the saved override and use the environment default |
 | `/originals` | Download the latest saved check containing new announcements |
 | `/originals YYYY-MM-DD` | Download every announcement loaded on the specified Warsaw calendar day |
 
-`bot_preferences` stores the selected backend per owner chat. Preferences survive service and computer restarts. They contain no bot token, password or conversation history. The effective precedence is: explicit CLI `--backend`, saved chat preference, `SUMMARY_BACKEND`, then `auto`. Model names, provider credentials and verification policy remain in the private environment file. A preference applies when the next processing run starts; it does not rewrite queued digests, interrupt inference or resend history. Private messages and grades remain outside LLM processing.
+`bot_preferences` stores the selected backend per owner chat. Preferences survive service and computer restarts. They contain no bot token, password or conversation history. The effective precedence is: explicit CLI `--backend`, saved chat preference, `SUMMARY_BACKEND`, then OpenRouter (`cloud`). Model names and provider credentials remain in the private environment file. A preference applies when the next processing run starts; it does not rewrite queued digests, interrupt inference or resend history. Private messages and grades remain outside LLM processing.
 
 ## Originals button
 
-With `TELEGRAM_ORIGINALS_ENABLED=true`, each collection of newly detected announcements gets an immutable snapshot before filtering. The digest carries **«Загрузить оригиналы объявлений»**. If every announcement is excluded, held for review or fails processing, a separate availability card provides the button. Raw announcement notifications can carry the same button. `ANNOUNCEMENT_MODE=paused` holds automatic availability cards as well.
+With `TELEGRAM_ORIGINALS_ENABLED=true`, each collection of newly detected announcements gets an immutable snapshot before filtering. The digest carries **«Загрузить исключённые сообщения»** and **«Загрузить все сообщения»**. The first exports excluded originals with their saved Polish reasons; the second exports every original in the check. If every announcement is excluded or fails processing, a separate availability card provides both buttons. Raw announcement notifications can carry the same button. `ANNOUNCEMENT_MODE=paused` holds automatic availability cards as well.
 
-The button refers to its specific check, including all excluded and held announcements in that collection. It never silently expands to the entire database. A digest combining several checks gets a separate button for each collection. `/originals` is a shortcut for the latest collection, not the latest digest or entire history. Checks with no new announcements do not create an empty collection.
+The button refers to its specific check, with all originals in the all-messages export and only binary exclusions in the excluded export. It never silently expands to the entire database. A digest combining several checks gets a separate button for each collection. `/originals` is a shortcut for the latest collection, not the latest digest or entire history. Checks with no new announcements do not create an empty collection.
 
 The UTF-8 TXT file preserves saved titles, dates, authors, audience, links and complete original announcement bodies. It uses no LLM, filtering, shortening or translation. It exports saved text; linked attachments are not downloaded. Large exports are split at Unicode boundaries into documents of at most 8 MiB; joining their contents reconstructs the complete export. No plaintext export files are written to disk by the listener, but snapshots and queued document bodies remain sensitive data inside the private database.
 
@@ -90,3 +89,5 @@ Callbacks must match a known sent message with the corresponding button in the o
 Each document part uses the existing persistent sender checkpoints. Confirmed parts are skipped after restart. Ambiguous sends are held as `uncertain` for manual review, including when a repeated button click arrives. Use the existing `retry-uncertain` or `confirm-received` commands only after checking Telegram. This avoids automatic duplicate uploads but cannot promise exactly-once delivery across an unknown network outcome.
 
 Back up the private SQLite database using SQLite's backup API before migrations or maintenance. Keep backups private and ignored by Git; never copy the live database, environment files, private previews or exported school content into a public commit.
+
+Automatic model selection is unsupported. `/model auto` is rejected without changing settings. Legacy saved `auto` preferences migrate once to OpenRouter, preserving explicit local/OpenRouter choices. Filter decisions and reasons are snapshotted per check in `announcement_collection_decisions`; later job changes do not rewrite these exports. A technical filter failure is not an exclusion.

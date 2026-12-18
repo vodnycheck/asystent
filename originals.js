@@ -3,6 +3,7 @@
 const crypto = require('node:crypto');
 const loadTime = require('./load-time');
 const PREFIX = 'librus_originals:';
+const EXCLUDED_PREFIX = 'librus_excluded:';
 
 function initialize(db) {
   db.exec(`
@@ -11,6 +12,11 @@ function initialize(db) {
     );
     CREATE TABLE IF NOT EXISTS announcement_collection_sources (
       collection_id TEXT NOT NULL, source_id TEXT PRIMARY KEY, source_json TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS announcement_collection_decisions (
+      collection_id TEXT NOT NULL, source_id TEXT NOT NULL,
+      decision_json TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY(collection_id,source_id)
     );
     CREATE TABLE IF NOT EXISTS announcement_original_buttons (
       notification_id TEXT NOT NULL, collection_id TEXT NOT NULL,
@@ -54,6 +60,24 @@ function capture(db, items, { createdAt } = {}) {
   })();
 }
 
+// Decisions belong to the immutable collection snapshot. A later rules/model
+// change must never silently change the contents behind an already sent button.
+function snapshotDecisions(db, sourceIds) {
+  return db.transaction(() => {
+    let added = 0;
+    for (const id of new Set(sourceIds || [])) {
+      const row = db.prepare(`SELECT s.collection_id,j.decision_json FROM announcement_collection_sources s
+        JOIN announcement_jobs j ON j.source_id=s.source_id WHERE s.source_id=?`).get(id);
+      if (!row?.decision_json) continue;
+      const decision = JSON.parse(row.decision_json);
+      if (!['include', 'exclude'].includes(decision.decision)) continue;
+      added += db.prepare(`INSERT OR IGNORE INTO announcement_collection_decisions(collection_id,source_id,decision_json)
+        VALUES (?,?,?)`).run(row.collection_id, id, row.decision_json).changes;
+    }
+    return added;
+  })();
+}
+
 function bindForSources(db, notificationId, sourceIds) {
   for (const sourceId of sourceIds) {
     const row = db.prepare('SELECT collection_id FROM announcement_collection_sources WHERE source_id=?').get(sourceId);
@@ -70,8 +94,24 @@ function keyboard(db, notificationId) {
   const rows = db.prepare(`SELECT c.id,c.created_at FROM announcement_original_buttons b
     JOIN announcement_collections c ON c.id=b.collection_id WHERE b.notification_id=? ORDER BY c.created_at,c.id`).all(notificationId);
   if (!rows.length) return undefined;
-  return { inline_keyboard: rows.map(row => [{ text: rows.length === 1 ? 'Загрузить оригиналы объявлений' : `Оригиналы проверки ${timestamp(row.created_at)}`,
-    callback_data: PREFIX + row.id }]) };
+  return { inline_keyboard: rows.flatMap(row => [
+    [{ text: 'Загрузить исключённые сообщения', callback_data: EXCLUDED_PREFIX + row.id }],
+    [{ text: 'Загрузить все сообщения', callback_data: PREFIX + row.id }],
+  ]) };
+}
+
+function decisionCounts(db, collectionId) {
+  return db.prepare(`SELECT count(*) total,count(d.source_id) recorded,
+    sum(CASE WHEN json_extract(d.decision_json,'$.decision')='exclude' THEN 1 ELSE 0 END) excluded
+    FROM announcement_collection_sources s LEFT JOIN announcement_collection_decisions d
+    ON d.collection_id=s.collection_id AND d.source_id=s.source_id WHERE s.collection_id=?`).get(collectionId);
+}
+
+function emptyExcludedMessage(db, collectionId) {
+  const counts = decisionCounts(db, collectionId);
+  return counts.recorded < counts.total
+    ? `Среди сохранённых решений этой проверки нет исключённых объявлений. Для ${counts.total - counts.recorded} объявлений решение фильтра не сохранено (старые записи или незавершённая обработка). Все оригиналы доступны по кнопке «Загрузить все сообщения».`
+    : 'В этой проверке нет исключённых объявлений.';
 }
 
 function ensureCards(db) {
@@ -82,7 +122,10 @@ function ensureCards(db) {
       GROUP BY c.id ORDER BY c.created_at,c.id`).all();
     for (const row of rows) {
       const id = `originals-available:${row.id}`;
-      const text = `🗂 Объявления за проверку ${timestamp(row.created_at)}\nВсего новых объявлений: ${row.count}.\nЗдесь доступны все оригиналы, включая отфильтрованные.`;
+      const counts = decisionCounts(db, row.id);
+      const excluded = counts.excluded;
+      const missing = counts.total - counts.recorded;
+      const text = `🗂 Объявления за проверку ${timestamp(row.created_at)}\nВсего новых объявлений: ${row.count}. Исключено по сохранённым решениям: ${excluded}.${missing ? ` Нет сохранённого решения: ${missing} (старые записи или незавершённая обработка).` : ''}\nВсе сообщения — полные оригиналы этой проверки, включая ошибки обработки. Исключённые — оригиналы с сохранённой причиной исключения.`;
       db.prepare('INSERT OR IGNORE INTO telegram_notifications(id,kind,source_id,text) VALUES (?,?,?,?)')
         .run(id, 'announcement_originals_available', row.id, text);
       db.prepare('INSERT OR IGNORE INTO announcement_original_buttons(notification_id,collection_id) VALUES (?,?)').run(id, row.id);
@@ -91,13 +134,17 @@ function ensureCards(db) {
   })();
 }
 
-function exportText(db, collectionId) {
+function exportText(db, collectionId, { excludedOnly = false } = {}) {
   const collection = db.prepare('SELECT * FROM announcement_collections WHERE id=?').get(collectionId);
   if (!collection) throw new Error('Announcement collection is unavailable');
-  const items = db.prepare('SELECT source_json FROM announcement_collection_sources WHERE collection_id=? ORDER BY rowid').all(collectionId)
-    .map(row => JSON.parse(row.source_json));
+  const rows = db.prepare(`SELECT s.source_json,d.decision_json FROM announcement_collection_sources s
+    LEFT JOIN announcement_collection_decisions d ON d.collection_id=s.collection_id AND d.source_id=s.source_id
+    WHERE s.collection_id=? ORDER BY s.rowid`).all(collectionId);
+  const items = rows.filter(row => !excludedOnly || (row.decision_json && JSON.parse(row.decision_json).decision === 'exclude'))
+    .map(row => ({ ...JSON.parse(row.source_json), ...(excludedOnly ? { exclusion_reason_pl: JSON.parse(row.decision_json).reason_pl || 'Nie podano powodu.' } : {}) }));
+  if (excludedOnly && !items.length) return null;
   if (!items.length) throw new Error('Announcement collection is empty');
-  return renderExport(`Проверка: ${timestamp(collection.created_at)}`, items.map(item => ({ ...item,
+  return renderExport(`${excludedOnly ? 'Исключённые объявления. ' : ''}Проверка: ${timestamp(collection.created_at)}`, items.map(item => ({ ...item,
     loaded_at: item.loaded_at || item.scraped_at || collection.created_at })));
 }
 
@@ -107,7 +154,8 @@ function renderExport(label, items) {
       const stamp = loadTime.normalizeTimestamp(item.loaded_at);
       return [`========== ${index + 1}/${items.length} ==========`, `Tytuł: ${item.title || '—'}`,
         `Data: ${item.date || '—'}`, `Data pobrania: ${stamp ? `${timestamp(stamp)} (${loadTime.TIME_ZONE}); ${stamp} UTC` : 'nieznana'}`,
-        `Autor: ${item.author || '—'}`, `Adresaci: ${item.audience || '—'}`, `Link: ${item.link || '—'}`, '',
+        `Autor: ${item.author || '—'}`, `Adresaci: ${item.audience || '—'}`, `Link: ${item.link || '—'}`,
+        ...(item.exclusion_reason_pl ? [`Powód wykluczenia: ${item.exclusion_reason_pl}`] : []), '',
         item.content || item.summary || '[В сохранённой записи нет текста объявления.]'].join('\n');
     })].join('\n\n');
 }
@@ -167,24 +215,29 @@ function acceptUpdate(db, update, { config, stateKey = 'default' }) {
     const callback = update.callback_query;
     if (!callback || typeof callback.id !== 'string' || !callback.id || callback.id.length > 256) return { accepted: false };
     const reject = { accepted: false, callbackId: callback.id, answer: 'Эта кнопка недоступна.' };
-    const match = typeof callback.data === 'string' && /^librus_originals:([a-f0-9]{32})$/.exec(callback.data);
+    const match = typeof callback.data === 'string' && /^librus_(originals|excluded):([a-f0-9]{32})$/.exec(callback.data);
     if (!match || callback.from?.is_bot || String(callback.from?.id) !== String(config.chatId) ||
         callback.message?.chat?.type !== 'private' || String(callback.message.chat.id) !== String(config.chatId)) return reject;
+    const collectionId = match[2];
+    const excludedOnly = match[1] === 'excluded';
+    const exportId = excludedOnly ? `excluded:${collectionId}` : collectionId;
     const bound = db.prepare(`SELECT 1 FROM telegram_parts p JOIN announcement_original_buttons b ON b.notification_id=p.notification_id
       WHERE b.collection_id=? AND p.chat_id=? AND p.telegram_message_id=? AND p.status='sent'
       AND p.part_index=(SELECT max(last.part_index) FROM telegram_parts last WHERE last.notification_id=p.notification_id)`)
-      .get(match[1], String(config.chatId), callback.message.message_id);
+      .get(collectionId, String(config.chatId), callback.message.message_id);
     if (!bound) return reject;
     const receipt = db.prepare('SELECT * FROM telegram_callback_receipts WHERE callback_id=?').get(callback.id);
     if (receipt) return { accepted: true, duplicate: true, callbackId: callback.id, notificationId: receipt.notification_id, answer: 'Запрос уже принят.' };
-    const pending = db.prepare("SELECT id FROM telegram_notifications WHERE kind='announcement_originals' AND source_id=? AND delivered_at IS NULL ORDER BY rowid LIMIT 1").get(match[1]);
+    const text = exportText(db, collectionId, { excludedOnly });
+    const kind = text ? 'announcement_originals' : 'bot_reply';
+    const pending = db.prepare('SELECT id FROM telegram_notifications WHERE kind=? AND source_id=? AND delivered_at IS NULL ORDER BY rowid LIMIT 1').get(kind, exportId);
     const id = pending?.id || `originals:${crypto.createHash('sha256').update(callback.id).digest('hex')}`;
-    if (!pending) db.prepare('INSERT INTO telegram_notifications(id,kind,source_id,text) VALUES (?,?,?,?)').run(id, 'announcement_originals', match[1], exportText(db, match[1]));
+    if (!pending) db.prepare('INSERT INTO telegram_notifications(id,kind,source_id,text) VALUES (?,?,?,?)').run(id, kind, exportId, text || emptyExcludedMessage(db, collectionId));
     db.prepare('INSERT INTO telegram_callback_receipts(callback_id,notification_id) VALUES (?,?)').run(callback.id, id);
     const uncertain = db.prepare("SELECT 1 FROM telegram_parts WHERE notification_id=? AND status IN ('uncertain','sending')").get(id);
     return { accepted: true, callbackId: callback.id, notificationId: id,
-      answer: uncertain ? 'Отправка требует проверки. Оригиналы сохранены.' : 'Отправляю файл с оригиналами.' };
+      answer: uncertain ? 'Отправка требует проверки. Оригиналы сохранены.' : text ? 'Отправляю файл с оригиналами.' : 'Исключённые объявления не найдены; подробности отправлю сообщением.' };
   })();
 }
 
-module.exports = { initialize, enabled, capture, bindForSources, keyboard, ensureCards, exportText, exportDateText, splitDocuments, nextOffset, acceptUpdate };
+module.exports = { initialize, enabled, capture, snapshotDecisions, bindForSources, keyboard, ensureCards, exportText, exportDateText, splitDocuments, nextOffset, acceptUpdate };

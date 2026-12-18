@@ -86,8 +86,9 @@ test('a digest button exports all originals from its check including excluded, r
     .run(item.id, JSON.stringify(item), item.id, ['ready', 'excluded', 'review', 'error'][index]);
   originals.capture(db, [{ ...source, id: 'another-check', title: 'Niepowiązana kontrola', scraped_at: '2026-12-15 14:40:00' }]);
   const keyboard = originals.keyboard(db, notificationId);
-  assert.equal(keyboard.inline_keyboard.length, 1);
-  assert.equal(keyboard.inline_keyboard[0][0].text, 'Загрузить оригиналы объявлений');
+  assert.equal(keyboard.inline_keyboard.length, 2);
+  assert.equal(keyboard.inline_keyboard[0][0].text, 'Загрузить исключённые сообщения');
+  assert.equal(keyboard.inline_keyboard[1][0].text, 'Загрузить все сообщения');
   assert.ok(Buffer.byteLength(keyboard.inline_keyboard[0][0].callback_data) <= 64);
   const accepted = accept(db, callback(collectionId));
   assert.equal(accepted.accepted, true);
@@ -108,7 +109,7 @@ test('all-filtered checks still get an idempotent originals card and bound check
   assert.equal(card.source_id, unbound);
   assert.notEqual(card.source_id, bound);
   assert.ok(card.text.includes('Всего новых объявлений: 1'));
-  assert.equal(originals.keyboard(db, card.id).inline_keyboard.length, 1);
+  assert.equal(originals.keyboard(db, card.id).inline_keyboard.length, 2);
   assert.equal(originals.keyboard(db, 'unknown'), undefined);
 });
 
@@ -118,9 +119,10 @@ test('multiple checks have distinct buttons and cannot expose unrelated collecti
   const [second] = originals.capture(db, [{ ...source, id: 'later', scraped_at: '2026-12-15 14:40:00' }]);
   originals.bindForSources(db, 'one-digest', ['a', 'later', 'missing', 'a']);
   const buttons = originals.keyboard(db, 'one-digest').inline_keyboard.flat();
-  assert.equal(buttons.length, 2);
-  assert.deepEqual(new Set(buttons.map(button => button.callback_data)), new Set(['librus_originals:' + first, 'librus_originals:' + second]));
-  assert.ok(buttons.every(button => button.text.startsWith('Оригиналы проверки ')));
+  assert.equal(buttons.length, 4);
+  assert.deepEqual(new Set(buttons.map(button => button.callback_data)), new Set(['librus_originals:' + first, 'librus_originals:' + second, 'librus_excluded:' + first, 'librus_excluded:' + second]));
+  assert.ok(buttons.every(button => ['Загрузить исключённые сообщения', 'Загрузить все сообщения'].includes(button.text)));
+  assert.ok(buttons.every(button => Buffer.byteLength(button.callback_data) <= 64));
 });
 
 test('export preserves full Polish Unicode text and metadata without LLM transformations', t => {
@@ -278,4 +280,132 @@ test('Telegram client creates a UTF-8 multipart TXT upload without exposing the 
   const failed = telegram.createClient(config.token, async () => { throw new Error('URL contains ' + config.token); });
   await assert.rejects(failed('sendDocument', { chat_id: config.chatId, documentText: 'Test', filename: 'originals.txt' }), error =>
     error.uncertain === true && !error.message.includes(config.token));
+});
+
+
+test('excluded originals use immutable filter snapshots, full text and saved Polish reasons', t => {
+  const db = fixture(t);
+  const items = ['excluded', 'included', 'error'].map(id => ({ ...source, id, content: 'Full original ' + id }));
+  const { collectionId } = boundCollection(db, items);
+  for (const [index, item] of items.entries()) db.prepare('INSERT INTO announcement_jobs(source_id,source_json,source_hash,status,decision_json) VALUES (?,?,?,?,?)')
+    .run(item.id, JSON.stringify(item), item.id, ['excluded', 'ready', 'error'][index], index === 2 ? null : JSON.stringify({ decision: index === 0 ? 'exclude' : 'include', reason_pl: 'Dotyczy innej klasy.' }));
+  assert.equal(originals.snapshotDecisions(db, items.map(item => item.id)), 2);
+  db.prepare("UPDATE announcement_jobs SET status='ready',decision_json=? WHERE source_id='excluded'").run(JSON.stringify({ decision: 'include', reason_pl: 'Changed later' }));
+  assert.equal(originals.snapshotDecisions(db, items.map(item => item.id)), 0);
+  const result = accept(db, callback(collectionId, { data: 'librus_excluded:' + collectionId }));
+  assert.equal(result.accepted, true);
+  const row = db.prepare('SELECT * FROM telegram_notifications WHERE id=?').get(result.notificationId);
+  assert.equal(row.kind, 'announcement_originals');
+  assert.equal(row.source_id, 'excluded:' + collectionId);
+  assert.ok(row.text.includes(items[0].content));
+  assert.ok(row.text.includes('Powód wykluczenia: Dotyczy innej klasy.'));
+  assert.ok(!row.text.includes(items[1].content));
+  assert.ok(!row.text.includes(items[2].content));
+  assert.ok(!row.text.includes('Changed later'));
+  const again = accept(db, callback(collectionId, { updateId: 2, callbackId: 'again', data: 'librus_excluded:' + collectionId }));
+  assert.equal(again.notificationId, result.notificationId);
+  const all = accept(db, callback(collectionId, { updateId: 3, callbackId: 'all' }));
+  assert.notEqual(all.notificationId, result.notificationId);
+  assert.equal(countExports(db), 2);
+});
+
+test('empty excluded export gives a clear reply and historical missing decisions are distinguished', t => {
+  const db = fixture(t); const { collectionId } = boundCollection(db);
+  const excluded = data => callback(collectionId, { data: 'librus_excluded:' + collectionId, ...data });
+  const legacy = accept(db, excluded());
+  const reply = db.prepare('SELECT * FROM telegram_notifications WHERE id=?').get(legacy.notificationId);
+  assert.equal(reply.kind, 'bot_reply');
+  assert.match(reply.text, /решение фильтра не сохранено/);
+  assert.equal(countExports(db), 0);
+  db.prepare('UPDATE telegram_notifications SET delivered_at=? WHERE id=?').run(stamp, legacy.notificationId);
+  db.prepare('INSERT INTO announcement_jobs(source_id,source_json,source_hash,status,decision_json) VALUES (?,?,?,?,?)')
+    .run(source.id, JSON.stringify(source), 'a', 'ready', JSON.stringify({ decision: 'include', reason_pl: 'Właściwa klasa.' }));
+  originals.snapshotDecisions(db, [source.id]);
+  const empty = accept(db, excluded({ updateId: 2, callbackId: 'after-filter' }));
+  assert.equal(db.prepare('SELECT text FROM telegram_notifications WHERE id=?').get(empty.notificationId).text, 'В этой проверке нет исключённых объявлений.');
+});
+
+test('excluded callbacks have the same owner and message binding protections as all originals', t => {
+  const db = fixture(t); const { collectionId } = boundCollection(db);
+  const invalid = [
+    { from: { id: 999, is_bot: false } },
+    { message: { message_id: 999, chat: { id: Number(config.chatId), type: 'private' } } },
+    { data: 'librus_excluded:../../secrets' },
+    { data: 'librus_excluded:' + '0'.repeat(32) },
+  ];
+  for (const [index, changes] of invalid.entries()) {
+    const result = accept(db, callback(collectionId, { updateId: index + 1, data: 'librus_excluded:' + collectionId, ...changes }));
+    assert.equal(result.accepted, false);
+  }
+  assert.equal(db.prepare('SELECT count(*) n FROM telegram_callback_receipts').get().n, 0);
+});
+
+test('real sequential pipeline snapshots filter decisions before drafts, including exclusion reasons and filter errors', async t => {
+  const pipeline = require('../announcement-pipeline');
+  const db = fixture(t);
+  const items = ['omit', 'keep', 'filter-error', 'draft-error'].map(id => ({ ...source, id, title: id, content: 'Original ' + id }));
+  const runEnv = { ...env, SUMMARY_BACKEND: 'local' };
+  telegram.enqueue(db, { announcements: items }, { env: runEnv });
+  const calls = [];
+  const result = await pipeline.prepare(db, { env: runEnv, client: { run: async task => {
+    calls.push(task.stage);
+    if (task.stage === 'filter') {
+      const id = task.input.ogloszenie.tytul;
+      if (id === 'filter-error') throw new Error('Synthetic filter failure');
+      return { decision: id === 'omit' ? 'exclude' : 'include', reason_pl: id === 'omit' ? 'Tylko inna klasa.' : 'Dotyczy ucznia.' };
+    }
+    // All successful decisions have already been durably snapshotted when the
+    // first shortening begins, including the decision whose draft will fail.
+    assert.equal(db.prepare('SELECT count(*) n FROM announcement_collection_decisions').get().n, 3);
+    if (task.stage === 'summarize') {
+      if (task.input.ogloszenie.tytul === 'draft-error') throw new Error('Synthetic shortening failure');
+      return { title_pl: 'Skrót', summary_pl: 'Polska treść.' };
+    }
+    return { title_ru: 'Сокращение', summary_ru: 'Русский текст.' };
+  } } });
+  assert.equal(result.failures, 2);
+  assert.deepEqual(calls, ['filter', 'filter', 'filter', 'filter', 'summarize', 'summarize', 'translate']);
+  const [collection] = db.prepare('SELECT id FROM announcement_collections').all();
+  const excluded = originals.exportText(db, collection.id, { excludedOnly: true });
+  assert.ok(excluded.includes('Original omit'));
+  assert.ok(excluded.includes('Tylko inna klasa.'));
+  assert.ok(!excluded.includes('Original keep'));
+  assert.ok(!excluded.includes('Original filter-error'));
+  assert.ok(!excluded.includes('Original draft-error'));
+  const all = originals.exportText(db, collection.id);
+  for (const item of items) assert.ok(all.includes(item.content));
+  assert.equal(db.prepare("SELECT status FROM announcement_jobs WHERE source_id='filter-error'").get().status, 'error');
+  assert.equal(db.prepare("SELECT count(*) n FROM announcement_collection_decisions WHERE source_id='filter-error'").get().n, 0);
+  assert.equal(originals.snapshotDecisions(db, items.map(item => item.id)), 0);
+});
+
+test('real all-excluded pipeline creates both buttons and delivers filtered originals through checkpointed document queue', async t => {
+  const pipeline = require('../announcement-pipeline');
+  const db = fixture(t);
+  const runEnv = { ...env, SUMMARY_BACKEND: 'local' };
+  telegram.enqueue(db, { announcements: [source] }, { env: runEnv });
+  const prepared = await pipeline.prepare(db, { env: runEnv, client: { run: async task => {
+    assert.equal(task.stage, 'filter');
+    return { decision: 'exclude', reason_pl: 'Wyłącznie inna klasa.' };
+  } } });
+  assert.equal(prepared.digest, null);
+  assert.equal(originals.ensureCards(db), 1);
+  const card = db.prepare("SELECT * FROM telegram_notifications WHERE kind='announcement_originals_available'").get();
+  assert.match(card.text, /Исключено по сохранённым решениям: 1/);
+  assert.deepEqual(originals.keyboard(db, card.id).inline_keyboard.flat().map(button => button.text),
+    ['Загрузить исключённые сообщения', 'Загрузить все сообщения']);
+  db.prepare("INSERT INTO telegram_parts(notification_id,part_index,chat_id,text,status,telegram_message_id) VALUES (?,0,?,?,'sent',100)")
+    .run(card.id, config.chatId, card.text);
+  db.prepare('UPDATE telegram_notifications SET delivered_at=? WHERE id=?').run(stamp, card.id);
+  const accepted = accept(db, callback(card.source_id, { data: 'librus_excluded:' + card.source_id }));
+  const requests = [];
+  await telegram.deliver(db, { ...delivery, env: runEnv, request: async (method, payload) => {
+    requests.push({ method, payload }); return { message_id: 200 };
+  } });
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].method, 'sendDocument');
+  assert.ok(requests[0].payload.documentText.includes(source.content));
+  assert.ok(requests[0].payload.documentText.includes('Wyłącznie inna klasa.'));
+  assert.ok(db.prepare('SELECT delivered_at FROM telegram_notifications WHERE id=?').get(accepted.notificationId).delivered_at);
+  assert.equal(db.prepare('SELECT status FROM announcement_jobs').get().status, 'excluded');
 });

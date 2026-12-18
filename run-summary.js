@@ -10,15 +10,6 @@ function initialize(db) {
   )`);
 }
 
-function reviewReason(job) {
-  let decision = {};
-  try { decision = JSON.parse(job.decision_json || '{}'); } catch { /* use safe default */ }
-  if (job.status === 'error') return 'ошибка обработки; оригинал сохранён';
-  if (decision.verification) return 'проверка не подтвердила точность результата';
-  if (/Brak wyodrębnionych dowodów/u.test(decision.reason_pl || '')) return 'не удалось извлечь подтверждающие фрагменты';
-  return 'не удалось надёжно определить применимость к вашему классу';
-}
-
 function build(db, report) {
   const counts = report.counts || {};
   const ids = [...new Set(report.announcementIds || [])];
@@ -30,7 +21,7 @@ function build(db, report) {
   const local = stamp ? new Intl.DateTimeFormat('ru-RU', { timeZone: loadTime.TIME_ZONE,
     dateStyle: 'short', timeStyle: 'short' }).format(new Date(stamp.replace(' ', 'T') + 'Z')) : '—';
   const monitoring = report.monitoring || {};
-  const warning = report.processingError || ['review','error','pending','processing'].some(status => states[status]) ||
+  const warning = report.processingError || ['error','pending','processing','filtered','shortened'].some(status => states[status]) ||
     !['ok','baseline'].includes(monitoring.attendance?.status) || monitoring.calendar?.status !== 'ok';
   const resultCount = (value, label) => Number.isInteger(value) ? `${label} ${value}` : 'не проверено';
   const lines = [`${warning ? '⚠️' : '✅'} Проверка Librus · ${local} (Варшава)`,
@@ -40,20 +31,18 @@ function build(db, report) {
   if (counts.reprocessedAnnouncements) lines.push(`Повторно обработано ранее полученных объявлений: ${counts.reprocessedAnnouncements}.`);
   if (counts.gradeRepairs) lines.push(`После исправления считывания восстановлены полные списки оценок по предметам: ${counts.gradeRepairs}. Это не число новых оценок.`);
   if (jobs.length) {
-    lines.push(`Обработка объявлений: подготовлено для дайджеста ${['ready','queued','sent'].reduce((n,s) => n + (states[s] || 0), 0)}, исключено ${states.excluded || 0}, требуют проверки ${states.review || 0}, ошибок ${states.error || 0}.`);
-    const pending = ['pending','processing'].reduce((n,s) => n + (states[s] || 0), 0);
+    lines.push(`Обработка объявлений: подготовлено для дайджеста ${['ready','queued','sent'].reduce((n,s) => n + (states[s] || 0), 0)}, исключено ${states.excluded || 0}, ошибок ${states.error || 0}.`);
+    const pending = ['pending','processing','filtered','shortened'].reduce((n,s) => n + (states[s] || 0), 0);
     if (pending) lines.push(`Обработка ещё не завершена: ${pending}.`);
-    const held = jobs.filter(j => ['review','error'].includes(j.status));
+    const held = jobs.filter(j => j.status === 'error');
     for (const job of held.slice(0, 8)) {
       let source = {};
       try { source = JSON.parse(job.source_json); } catch { /* no source title */ }
-      lines.push(`• ${String(source.title || 'Объявление').replace(/[\r\n]+/g, ' ').slice(0, 180)} — ${reviewReason(job)}.`);
+      lines.push(`• ${String(source.title || 'Объявление').replace(/[\r\n]+/g, ' ').slice(0, 180)} — ошибка обработки; оригинал сохранён.`);
     }
-    if (held.length > 8) lines.push(`Ещё требуют проверки: ${held.length - 8}.`);
+    if (held.length > 8) lines.push(`Ещё ошибок обработки: ${held.length - 8}.`);
     if (held.length) lines.push('Оригиналы доступны по кнопке у карточки объявлений или через /originals.');
   }
-  const heldTotal = db.prepare("SELECT count(*) n FROM announcement_jobs WHERE status IN ('review','error')").get().n;
-  if (heldTotal) lines.push(`Всего сохранённых объявлений, ожидающих проверки: ${heldTotal}.`);
   const attendance = monitoring.attendance;
   if (attendance?.status === 'baseline') lines.push(`Посещаемость: начальная база сохранена (${attendance.total || 0} записей); старые записи не рассылаются.`);
   else if (attendance?.status === 'ok') lines.push(`Посещаемость: новых записей ${attendance.new || 0}, исправлений ${attendance.changed || 0}.`);
@@ -83,4 +72,4 @@ function enqueue(db, report) {
   })();
 }
 
-module.exports = { initialize, enqueue, build, reviewReason };
+module.exports = { initialize, enqueue, build };

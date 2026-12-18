@@ -1,74 +1,33 @@
-# Announcement LLM processing
+# Announcement model processing
 
-## Scope and stages
+## Active workflow
 
-Only announcements enter this pipeline. Private messages and grade changes use the existing formatter and are delivered before model requests. A provider failure cannot rewrite or discard those direct notifications.
+1. Filter every original announcement sequentially. The model returns only `include` or `exclude`, plus a Polish reason. When relevance is uncertain, include it rather than inventing unrelated recipients.
+2. Shorten included originals sequentially in Polish.
+3. Translate those short Polish drafts sequentially into Russian.
 
-1. **Extract:** split the entire source into UTF-8 chunks of at most 6,000 bytes. Assign IDs to original nonempty source lines and ask the model to select IDs covering recipients, dates, actions, restrictions and the main facts. Resolve IDs to the original text in code; reject unknown IDs. Models never have to copy or reconstruct quotations. Selection is a salience hint: filtering still receives every original fragment so an omitted heading or class range cannot disappear.
-2. **Filter:** apply the configured profile and versioned Polish policy to the complete source fragments. Code recognizes recipient grammar, explicit class activity titles/subjects and Arabic/Roman grade ranges. Mere mentions of a winner's or lost item owner's class do not establish recipients. A foreign-class cancellation plus a separate unscoped practical action remains a mixed notice requiring review. An unsupported/uncertain first filter decision may receive one independent cloud filtering call when cloud verification is explicitly configured, an API key exists and mode is not `local`. This fresh call does not see the first decision. Explicit class conflicts cannot be overridden. When grammar alone cannot establish scope, a semantic cloud decision needs nonempty exact source citations and must still pass separate full-original verification. Failed fallback or unresolved uncertainty stays `review`; it is never silently excluded. Decisions are `include`, `exclude`, or `review`.
-3. **Summarize in Polish:** for included sources only, produce `title_pl`, `summary_pl` and supporting fragment IDs. This call only shortens the Polish source; it does not translate. Do not mix announcements or invent absolute dates from relative expressions.
-4. **Translate to Russian:** a separate call receives only the short Polish title and summary, without the full source, profile, filtering rules or other announcements. It returns `title_ru` and `summary_ru`. Code carries the evidence IDs forward unchanged; the translator cannot invent or replace them. The Polish draft is retained as `summary_json.draft_pl` and in the stage cache.
-5. **Verify:** compare the decision, Polish draft and Russian translation with the complete original, profile and policy. `draft_supported` checks shortening independently from `summary_supported` for translation. The provided configuration uses OpenRouter even when earlier stages ran locally. Permit at most one correction cycle: repair an unsupported Polish draft against the full source, then translate that corrected draft separately; or repair only a faulty Russian translation against the accepted Polish draft. Recheck the result. Code also rejects replay-shifting relative dates (including inflected adjectives), collapse of nearby uncertain/general causal explanations into certain event causes, and changed Latin initials. These checks turn the corresponding verifier flags false and enter the same single repair/recheck cycle; they run again after correction. Relative dates are expressed as the publication day or the following/previous day rather than guessed calendar dates. A failed correction, unsupported decision or remaining uncertainty becomes `review`. There is no correction loop.
-6. **Assemble and deliver:** deterministic code joins verified Russian items into one digest, with original date, author and link. Translation happens per item before joining, so no model sees a combined digest or can move facts between announcements. Telegram may split a long digest into checkpointed parts.
+The script joins completed translations into a digest. There are no additional model extraction, verification or correction stages. Invalid responses and network/configuration failures are technical errors and remain saved for retry. Completed stages are persisted and cached. The original source is retained regardless of the filter decision.
 
-All model-facing instructions and the policy are in Polish, including the instruction to generate Russian output. The source and prior model output are explicitly untrusted. Strict JSON schemas, exact quotation checks, cache validation and independent verification reduce errors; they do not prove factual correctness or guarantee immunity to prompt injection.
+See the [flow diagram](ANNOUNCEMENT_FLOW.md).
 
-## Configuration
+## Backend settings
 
-Settings are loaded by `run.sh`, `telegram.sh` and `llm.sh` from `.env.school`, or `.env` if the former is absent. Never commit either file.
+Only `SUMMARY_BACKEND=local` and `SUMMARY_BACKEND=cloud` are supported; `openrouter` is the user-facing alias for cloud. `/model local` and `/model openrouter` save the choice in `bot_preferences`. `/model` shows the selected backend and active model; `/model default` restores the explicit environment setting.
 
-| Setting | Meaning / default |
-| --- | --- |
-| `ANNOUNCEMENT_MODE` | `raw` when absent; `llm` filters and summarizes; `paused` retains only. The example opts into `llm`. |
-| `STUDENT_GRADE` | Required for LLM mode; current target grade, an integer from 1 to 12. No implicit grade. |
-| `STUDENT_CLASS` | Optional full class designation matching the grade. Empty means the entire grade, with no assumed letter. |
-| `ANNOUNCEMENT_POLICY_FILE` | Policy path, relative to the project or absolute; default `config/announcement-policy.pl.json`. |
-| `ANNOUNCEMENT_VERIFY_BACKEND` | `same` when absent; the example uses `cloud` to independently verify and, when needed, correct auto/cloud results through OpenRouter. Explicit `SUMMARY_BACKEND=local` overrides this and never calls cloud. |
-| `SUMMARY_BACKEND` | `auto` (default), `local`, or `cloud`. |
-| `SUMMARY_LOCAL_MAX_BYTES` | 20,000 bytes; auto route threshold for source, instructions and schema plus safety overhead. Each stage routes independently. |
-| `OLLAMA_URL` | `http://172.17.0.1:11434`; match the actual trusted Ollama endpoint on your machine. |
-| `OLLAMA_SUMMARY_MODEL` | `qwen3:8b`. |
-| `OPENROUTER_API_KEY` | Required for cloud routes. Only sent to the official OpenRouter HTTPS endpoint. |
-| `OPENROUTER_SUMMARY_MODEL` | `google/gemini-3.8-flash`. |
-| `OPENROUTER_SUMMARY_FALLBACK_MODEL` | `anthropic/claude-sonnet-5.5`. |
-| `OPENROUTER_SUMMARY_MAX_COST_USD` | USD 2.00 in conservative reservations per processing batch. Preview has its own batch. |
-| `OPENROUTER_SUMMARY_MAX_INPUT_PRICE` | USD 2.00 per million input tokens. |
-| `OPENROUTER_SUMMARY_MAX_OUTPUT_PRICE` | USD 10.00 per million output tokens. |
-| `LLM_TIMEOUT_SECONDS` | 120 seconds per request. |
-| `LLM_RETRY_REVISION` | `0`; change only after reviewing a failed paid attempt to explicitly authorize a new attempt. |
+Local uses `OLLAMA_URL` and `OLLAMA_SUMMARY_MODEL`. Cloud uses `OPENROUTER_API_KEY` and the configured primary `OPENROUTER_SUMMARY_MODEL`. No automatic backend switching, independent verifier or alternate-model fallback is used. Retained request timeouts, JSON validation and cloud budget reservations protect execution; they do not judge relevance or rewrite content.
 
-`local` never falls back to cloud. `auto` tries local below the threshold and uses cloud after eligible local failures; larger requests go directly to cloud. Independently, `ANNOUNCEMENT_VERIFY_BACKEND=cloud` can send an uncertain audience to one fresh independent filtering call and sends every source reaching verification to OpenRouter; this differs from the base routing in `yt-transcript`. Cloud uses primary then at most one eligible fallback per stage/cache identity, including separate correction and recheck stages. Provider routing fallback is disabled. Authentication, billing and configuration errors stop without a second model call. No API key means a required cloud route fails visibly rather than silently dropping a source.
+The migration changes legacy `auto` preferences to cloud while preserving explicit local/cloud preferences. The deployed private environment is set explicitly to cloud. Credentials never enter source control or Docker build context.
 
-Requests use [Ollama structured output](https://docs.ollama.com/api/chat) or [OpenRouter JSON schemas](https://openrouter.ai/docs/guides/features/structured-outputs). The application also validates returned JSON locally. It uses conservative byte bounds for context accounting, with no silent source truncation. Oversized verification requests remain pending with an error.
+## Storage and diagnostics
 
-Before a cloud call, reserve cost using input bytes as a conservative token estimate and the full output limit at configured price ceilings. Failed or interrupted requests retain their reservation because they may have been billed. Reservations are not actual charges. Store provider-reported tokens, cost (unknown if absent), elapsed time and actual model separately. An interrupted or failed paid request is not automatically repeated at the next timer run; use `LLM_RETRY_REVISION` for an intentional retry. Fallback remains bounded to the two configured models for each unchanged stage.
+- `announcement_jobs`: original source, binary decision with `reason_pl`, Polish draft, Russian translation, workflow/stage progress and technical errors.
+- `announcement_recipes`: profile, policy and the three Polish instructions used for a recipe.
+- `llm_attempts`: provider/model, stage, request outcome, timing and reported usage.
+- `llm_stage_cache`: completed model results, provider-reported model name and usage.
+- Original collection/decision snapshots: full originals and the per-check excluded set, including reasons.
 
-## Persistence and recovery
+`llm preview` works on selected saved sources without queuing a digest or sending Telegram. `llm process` processes eligible pending jobs and queues script-assembled digests; delivery is separate. Explicit `requeue` is required for old held/excluded records. Changing a prompt does not resend historical messages.
 
-The original SQLite records remain intact. Additional tables keep immutable queued sources (`announcement_jobs`), digest membership (`announcement_digest_sources`), exact profile/policy/prompt snapshots (`announcement_recipes`), validated stage caches (`llm_stage_cache`), requests (`llm_attempts`) and batch cost ceilings (`llm_runs`). The separate stages are `extract`, `filter`, optional `filter_independent`, `summarize`, `translate` and `verify`, with optional `repair_summary`, `translate_corrected` or `repair`, followed by `verify_corrected`. A changed profile, prompt, source or policy changes the relevant cache identity. Recipe v5 retains separate shortening/translation, complete-source filtering and bounded independent semantic filtering, and adds date anchoring, causal-modality and Latin-initials guards. Partial results survive process termination and the scheduler's 15-minute timeout.
+## Historical evidence
 
-Job statuses are `pending`, `processing`, `error`, `review`, `excluded`, `ready`, `queued` and `sent`. An excluded announcement stays stored with its decision and evidence; it is not falsely marked Telegram-delivered. Held items are visible through `bash llm.sh status`. The collection status report distinguishes newly found, excluded, verified and held announcements; held items remain available as originals rather than being presented as verified Russian digests.
-
-After fixing a policy or profile, explicitly re-evaluate one held/excluded item using `bash llm.sh requeue <source-id>` followed by `bash llm.sh process`. Ready/queued/sent digests cannot be rewritten through that command. Changes do not automatically reclassify excluded history. A paid retry also requires the intentional revision change above; merely requeuing does not authorize another paid request.
-
-Digests and their member sources become delivered only after all Telegram parts are acknowledged. A restart resumes unsent parts. Already queued digests stay immutable when newer sources arrive, so a catch-up run can deliver several previously formed digests. Unknown send outcomes require the existing manual delivery review. Wholly unsent legacy raw announcements migrate to LLM jobs; partially sent raw announcements remain held for manual review to avoid mixing two formats. Paused mode holds both raw announcements and generated digests, while messages and grades continue.
-
-## Local review
-
-Use `bash llm.sh preview --limit 3 --backend local` to evaluate recent saved announcements without Telegram delivery, or select one with `preview --id <source-id> --backend local`. The report in `reviews/announcement-preview.json` contains private original sources, Polish reasons and Russian candidates. Cloud previews can incur charges and transmit announcement content. Reports and caches are private; never commit them or copy real school content into public test fixtures. Offline tests contain synthetic data only.
-
-## Private evaluation on 2026-12-17
-
-A final-code local-only preview of three held class-specific notices produced one exclusion and two held decisions, without processing errors. Cloud preview subsequently excluded the two locally held notices; their recipient grammar is explicitly unrelated to the configured grade. This disagreement demonstrates local verifier limitations, not a confirmed mixed audience.
-
-After specific parent consent, an isolated 14-item cloud preview produced five ready candidates, five exclusions and four held decisions. Independent source review found a lost-property date shifted by a standalone “today”, a general causal explanation strengthened into the cause of a specific incident, and changed institutional initials. The initial five candidates therefore are not evidence of five fully reliable summaries. Recipe v5 corrects the instructions and adds generic code guards; targeted final previews are recorded separately. No historical item has been requeued or sent as part of these previews. Private reports remain outside Git; publication/profile data are the only extra context sent with the approved announcements.
-
-The three affected candidates were re-evaluated with recipe v5 in an isolated cloud-only run: all three passed with publication-relative dates, preserved causal uncertainty and Latin initials. Nine fresh OpenRouter calls used a conservative USD 0.278338 reservation and reported USD 0.01594275 cost. The initial 14-item run used 59 calls, reserved USD 1.659152 and reported USD 0.10001625. These reservations are safety bounds, not actual charges. Both runs preserved fingerprints of all six source tables in the snapshot and production database. The private merged report distinguishes the three v5 reruns from the other eleven earlier evaluations; the two other ready candidates also pass the v5 static guards. Independent source review accepted the three corrected candidates. A separate two-item auto-mode comparison produced one ready target-grade result notice and one exclusion for an unrelated-class outing, with no processing errors. It used four local Qwen 8B calls and five cloud calls: the independent cloud verifier caught a Russian translation error, one repair/recheck cycle corrected it, and all final checks passed. This run reserved USD 0.183846 against a USD 0.30 cap and reported USD 0.01363875. It preserved source fingerprints again. The combined reported OpenRouter cost was USD 0.12959775; combined conservative reservations were USD 2.121336 across three separately bounded batches, not a single-batch cap increase. These small, selected comparisons do not establish general model accuracy.
-
-The private merged report retains five ready candidates, five exclusions and four genuine policy holds (three results notices without established target participation and one activity cancellation without established recipients). Excluded and held originals remain intact. Private audit artifacts are stored under the ignored `docker-data/reviews/announcement-validation-2026-12-17/` directory: initial, corrected and merged cloud reports; the separate auto report; per-run source-integrity checks; and aggregate evaluation metadata. The briefly interrupted auto pilot recorded one local-only attempt, with no extra paid cloud attempt.
-
-To reproduce a review, take a consistent SQLite backup first, point `LIBRUS_DB_PATH` and `LIBRUS_REVIEW_DIR` at private scratch locations, and use `llm.sh preview --id <source-id> --backend cloud` (or `auto`) for the exact source IDs retained in the private report. Preserve each output separately. The preview command writes only evaluation/cache data in that scratch database; do not use `process` or `requeue` for a read-only comparison. Never publish real source IDs, originals, candidates, caches or reports in this public repository.
-
-Recipe v6 also rejects dates/numbers absent from the draft's selected evidence and omissions of a source qualification that the exact date will be announced later. These checks enter the same single repair/recheck cycle. A live auto example exposed these gaps after model approval; do not treat that earlier auto result as independently accepted.
-
-See [announcement flow diagram](ANNOUNCEMENT_FLOW.md) for the processing branches and Telegram delivery path.
+Earlier evaluation reports describe an older multi-stage workflow and its observed errors. They remain historical records, not the current runtime contract. The user intentionally replaced that workflow with the simpler three-stage design. Output quality is controlled through the original-text export buttons and inspection of saved exclusion reasons.

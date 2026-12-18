@@ -232,9 +232,9 @@ async function deliver(db, { config = configFromEnv(), request, sleep = ms => ne
             try {
               if (notification.kind === 'announcement_originals') {
                 result = await api('sendDocument', { chat_id: config.chatId, documentText: part.text,
-                  filename: `librus-announcements-${notification.source_id.startsWith('date:') ? notification.source_id.slice(5) : notification.source_id.slice(0, 12)}-${part.part_index + 1}.txt`,
+                  filename: `librus-${notification.source_id.startsWith('excluded:') ? 'excluded' : 'announcements'}-${notification.source_id.startsWith('date:') ? notification.source_id.slice(5) : notification.source_id.startsWith('excluded:') ? notification.source_id.slice(9, 21) : notification.source_id.slice(0, 12)}-${part.part_index + 1}.txt`,
                   caption: parts.length > 1 ? `Оригиналы объявлений · часть ${part.part_index + 1}/${parts.length}` :
-                    notification.source_id.startsWith('date:') ? `Оригиналы объявлений за ${notification.source_id.slice(5)}` : 'Оригиналы объявлений этой проверки' });
+                    notification.source_id.startsWith('date:') ? `Оригиналы объявлений за ${notification.source_id.slice(5)}` : notification.source_id.startsWith('excluded:') ? 'Исключённые объявления этой проверки с причинами' : 'Все объявления этой проверки' });
               } else {
                 result = await api('sendMessage', { chat_id: config.chatId, text: part.text,
                   link_preview_options: { is_disabled: true },

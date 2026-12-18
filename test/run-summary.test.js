@@ -18,9 +18,9 @@ const report = () => ({ runId: 'run-1', startedAt: '2026-12-17 14:40:00', comple
   counts: { messages: 0, grades: 0, gradeSubjects: 14, announcements: 2 }, announcementIds: ['a','b'],
   monitoring: { attendance: {status:'baseline',total:7}, calendar:{status:'ok',date:'2026-12-18',events:0,new:0} } });
 
-test('summary records zero changes, Warsaw time, excluded and held announcements with a reason', t => {
+test('summary records zero changes, Warsaw time, excluded and failed announcements with a reason', t => {
   const db = fixture(t);
-  for (const [id,status] of [['a','excluded'],['b','review']]) db.prepare(
+  for (const [id,status] of [['a','excluded'],['b','error']]) db.prepare(
     'INSERT INTO announcement_jobs(source_id,source_json,source_hash,status,decision_json) VALUES (?,?,?,?,?)'
   ).run(id,JSON.stringify({title:`Synthetic ${id}`}),id,status,'{}');
   summary.enqueue(db, report());
@@ -31,8 +31,8 @@ test('summary records zero changes, Warsaw time, excluded and held announcements
   assert.match(text,/^⚠️/);
   assert.match(text,/15:40/);
   assert.match(text,/проверено предметов 14/);
-  assert.match(text,/исключено 1, требуют проверки 1, ошибок 0/);
-  assert.match(text,/Synthetic b — не удалось/);
+  assert.match(text,/исключено 1, ошибок 1/);
+  assert.match(text,/Synthetic b — ошибка обработки/);
   assert.match(text,/начальная база сохранена \(7 записей\)/);
   assert.match(text,/2026-12-18: событий 0/);
 });
@@ -77,7 +77,7 @@ test('a failed processing run exposes its processed IDs for an accurate catch-up
   });
 });
 
-for (const status of ['review','error','pending','processing']) {
+for (const status of ['error','pending','processing','filtered','shortened']) {
   test(`summary warns when announcement job is ${status}`, t => {
     const db = fixture(t);
     db.prepare('INSERT INTO announcement_jobs(source_id,source_json,source_hash,status) VALUES (?,?,?,?)')

@@ -13,7 +13,7 @@ const settings = require('../bot-settings');
 const pipeline = require('../announcement-pipeline');
 
 const config = { token: '123:TEST_TOKEN', chatId: '456' };
-const env = { TELEGRAM_CHAT_ID: config.chatId, SUMMARY_BACKEND: 'auto', ANNOUNCEMENT_VERIFY_BACKEND: 'cloud',
+const env = { TELEGRAM_CHAT_ID: config.chatId, SUMMARY_BACKEND: 'cloud', ANNOUNCEMENT_VERIFY_BACKEND: 'cloud',
   OLLAMA_SUMMARY_MODEL: 'test-local', OPENROUTER_SUMMARY_MODEL: 'test-cloud', OPENROUTER_API_KEY: 'FAKE_SECRET_KEY' };
 const stateKey = 'bot-command-test';
 
@@ -42,7 +42,7 @@ test('help and start describe available commands without revealing environment s
     assert.equal(result.accepted, true);
     const notification = reply(db, result);
     assert.equal(notification.kind, 'bot_reply');
-    for (const text of ['/model local', '/model openrouter', '/model auto', '/model default', '/originals']) assert.ok(notification.text.includes(text));
+    for (const text of ['/model local', '/model openrouter', '/model default', '/originals']) assert.ok(notification.text.includes(text));
     assert.ok(notification.text.includes('Сообщения и оценки приходят без LLM'));
     assert.ok(!notification.text.includes(env.OPENROUTER_API_KEY));
     assert.ok(!notification.text.includes(config.token));
@@ -50,11 +50,11 @@ test('help and start describe available commands without revealing environment s
   assert.deepEqual(commands.menu.map(item => item.command), ['help','model','originals']);
 });
 
-test('model commands select local, OpenRouter and auto, while default restores environment mode', t => {
+test('model commands select local or OpenRouter, while default restores explicit environment mode', t => {
   const db = fixture(t);
   assert.equal(settings.get(db, config.chatId), null);
-  assert.ok(reply(db, accept(db, '/model')).text.includes('автоматический'));
-  const modes = [['local','local'], ['openrouter','cloud'], ['auto','auto']];
+  assert.ok(reply(db, accept(db, '/model')).text.includes('OpenRouter'));
+  const modes = [['local','local'], ['openrouter','cloud']];
   for (const [index, [command, expected]] of modes.entries()) {
     const result = accept(db, '/model ' + command, index + 2);
     assert.equal(result.accepted, true);
@@ -79,25 +79,23 @@ test('model preferences survive SQLite close/reopen and apply only to the config
   const reopened = fixture(t, filename);
   assert.equal(settings.get(reopened, config.chatId), 'local');
   assert.equal(settings.effectiveEnv(reopened, env).SUMMARY_BACKEND, 'local');
-  assert.equal(settings.effectiveEnv(reopened, { ...env, TELEGRAM_CHAT_ID: '999' }).SUMMARY_BACKEND, 'auto');
+  assert.equal(settings.effectiveEnv(reopened, { ...env, TELEGRAM_CHAT_ID: '999' }).SUMMARY_BACKEND, 'cloud');
   assert.equal(settings.effectiveEnv(reopened, { SUMMARY_BACKEND: 'cloud' }).SUMMARY_BACKEND, 'cloud');
   assert.equal(originals.nextOffset(reopened, stateKey), 2);
   assert.equal(accept(reopened, '/model auto').duplicate, true);
   assert.equal(settings.get(reopened, config.chatId), 'local');
 });
 
-test('the next processing client uses the saved mode and local overrides independent cloud verification', t => {
+test('the next processing client uses only the saved explicit mode', t => {
   const db = fixture(t);
   const originalEnv = { ...env };
   accept(db, '/model local');
   const effective = settings.effectiveEnv(db, env);
   const local = pipeline.createClients(db, { env: effective });
   assert.equal(local.client.config.mode, 'local');
-  assert.equal(local.verifyClient, local.client);
   accept(db, '/model openrouter', 2);
   const cloud = pipeline.createClients(db, { env: settings.effectiveEnv(db, env) });
   assert.equal(cloud.client.config.mode, 'cloud');
-  assert.equal(cloud.verifyClient.config.mode, 'cloud');
   assert.deepEqual(env, originalEnv);
 });
 
@@ -118,13 +116,10 @@ test('an explicit local backend wins over a saved cloud preference for every pro
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     requests.push(url);
     assert.equal(url, 'http://test-ollama.invalid/api/chat');
-    const payload = JSON.parse(options.body), input = JSON.parse(payload.messages[1].content), fields = payload.format.properties;
-    const ids = input.cytaty?.map(quote => quote.id) || [];
-    const result = fields.quote_ids ? { quote_ids: ids } :
-      fields.decision ? { decision: 'include', audience_scope: 'all', audience_quote_ids: ids, evidence_quote_ids: ids, reason_pl: 'Cała szkoła' } :
-      fields.title_pl ? { title_pl: 'Szkoła nieczynna', summary_pl: 'Szkoła nieczynna. Dotyczy wszystkich rodziców.', evidence_quote_ids: ids } :
-      fields.title_ru ? { title_ru: 'Школа закрыта', summary_ru: 'Школа закрыта для всех родителей.' } :
-      { decision_supported: true, draft_supported: true, summary_supported: true, issues_pl: [] };
+    const payload = JSON.parse(options.body), fields = payload.format.properties;
+    const result = fields.decision ? { decision: 'include', reason_pl: 'Cała szkoła' } :
+      fields.title_pl ? { title_pl: 'Szkoła nieczynna', summary_pl: 'Szkoła nieczynna. Dotyczy wszystkich rodziców.' } :
+      { title_ru: 'Школа закрыта', summary_ru: 'Школа закрыта для всех родителей.' };
     return { ok: true, json: async () => ({ model: 'test-local', done: true, done_reason: 'stop',
       prompt_eval_count: 10, eval_count: 10, message: { content: JSON.stringify(result) } }) };
   });
@@ -132,11 +127,33 @@ test('an explicit local backend wins over a saved cloud preference for every pro
   const result = await pipeline.prepare(db, { env: processingEnv, backendOverride: 'local' });
   assert.equal(result.failures, 0);
   assert.ok(result.digest);
-  assert.equal(requests.length, 5);
+  assert.equal(requests.length, 3);
   assert.equal(settings.get(db, config.chatId), 'cloud');
-  assert.equal(processingEnv.SUMMARY_BACKEND, 'auto');
+  assert.equal(processingEnv.SUMMARY_BACKEND, 'cloud');
   assert.deepEqual(db.prepare('SELECT DISTINCT provider FROM llm_attempts').all(), [{ provider: 'ollama' }]);
   await assert.rejects(pipeline.prepare(db, { env: processingEnv, backendOverride: 'invalid' }), /Invalid explicit backend/);
+});
+
+test('automatic selection is rejected without changing a saved preference', t => {
+  const db = fixture(t); accept(db, '/model local');
+  const result = accept(db, '/model auto', 2);
+  assert.match(reply(db, result).text, /Автоматический режим удалён/);
+  assert.equal(settings.get(db, config.chatId), 'local');
+  assert.throws(() => settings.set(db, config.chatId, 'auto'), /Unsupported model mode/);
+  assert.throws(() => settings.effectiveEnv(db, { SUMMARY_BACKEND: 'auto' }), /automatic mode/);
+});
+
+test('legacy automatic preferences migrate once to cloud without losing explicit choices', t => {
+  const db = new Database(':memory:'); t.after(() => db.close());
+  db.exec(`CREATE TABLE bot_preferences(chat_id TEXT PRIMARY KEY,summary_backend TEXT NOT NULL CHECK(summary_backend IN ('auto','local','cloud')),updated_at TEXT);
+    INSERT INTO bot_preferences VALUES ('1','auto','2026-01-01'),('2','local','2026-01-02'),('3','cloud','2026-01-03');`);
+  settings.initialize(db); settings.initialize(db);
+  assert.deepEqual(db.prepare('SELECT * FROM bot_preferences ORDER BY chat_id').all(), [
+    { chat_id: '1', summary_backend: 'cloud', updated_at: '2026-01-01' },
+    { chat_id: '2', summary_backend: 'local', updated_at: '2026-01-02' },
+    { chat_id: '3', summary_backend: 'cloud', updated_at: '2026-01-03' },
+  ]);
+  assert.throws(() => db.prepare('UPDATE bot_preferences SET summary_backend=?').run('auto'), /CHECK constraint/);
 });
 
 test('unknown model arguments give usage without changing a preference', t => {

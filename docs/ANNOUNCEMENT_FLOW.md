@@ -1,29 +1,33 @@
 # Announcement processing flow
 
+The active workflow has exactly three model stages. Each phase processes announcements one at a time: finish filtering the batch, then shorten included items, then translate their drafts.
+
 ```mermaid
 flowchart TD
-  A[New announcement from Librus] --> B[SQLite: original text, ID and load date]
-  B --> C[Select original quote IDs]
-  C --> D[Determine audience and filter relevance]
-  D -->|Include| E[Shorten in Polish]
-  D -->|Exclude| X[Keep original and exclusion reason]
-  D -->|Uncertain| R[Hold for review and report the reason]
-  E --> F[Translate Polish draft into Russian]
-  F --> G[Verify against full source and apply code guards]
-  G -->|Pass| H[Join accepted items into one digest without an LLM]
-  G -->|First failure| I[One correction cycle]
-  I --> G
-  G -->|Still unsupported after correction| R
-  H --> J[Durable Telegram outbox with part checkpoints]
-  J --> K[Telegram digest]
-  B -. All originals, including excluded and held .-> O[Originals download button]
-  O -.-> K
+  A[New announcements: original text and load date in SQLite] --> B[1. Filter each original: include or exclude]
+  B -->|Exclude| X[Save decision and Polish reason]
+  B -->|Include| C[2. Shorten each included original in Polish]
+  C --> D[3. Translate each Polish draft into Russian]
+  D --> E[Script joins translated items into one digest]
+  E --> F[Durable Telegram delivery]
+  A -. All original texts .-> G[Download all announcements from this check]
+  X -. Original texts and saved reasons .-> H[Download excluded announcements from this check]
+  G --> F
+  H --> F
 ```
 
-Audience decisions use the configured grade/class. Explicit recipient grammar is checked in code. If allowed by the selected backend and configuration, an independent cloud filter can resolve semantic uncertainty; explicit conflicts and mixed/unscoped notices remain held. Extraction is a salience hint: filtering and verification retain the complete original.
+There is no extraction call, audience-review call, LLM verification, repair cycle or semantic review category. Basic response/schema validation remains: an invalid or failed API result is a technical error, never a successful exclusion. Successful intermediate stages are persisted so a failed translation does not require repeating filtering or shortening. No model assembles the digest.
 
-Polish shortening and Russian translation are separate model calls. Verification checks the full original, the Polish draft and the Russian translation. Programmatic guards additionally reject shifting relative dates, unsupported numeric evidence, omitted pending-date qualifications, increased certainty about causes and changed institutional initials. A failed result receives at most one correction cycle, followed by another verification. A still unsupported result is held; API/configuration errors are retained separately for later processing.
+## Explicit model selection
 
-`local` keeps all calls local. `cloud` uses configured OpenRouter models. `auto` normally starts eligible calls locally and uses configured cloud fallback, audience review and verification. Model verification is not a guarantee of factual accuracy; the documented live previews exposed errors even after model approval.
+- `/model local`: all three stages use the configured Ollama model.
+- `/model openrouter`: all three stages use the configured primary OpenRouter model.
+- `/model`: show the chosen backend and model without changing it.
 
-Every collection reports included, excluded, held and failed counts. Original downloads and source storage do not depend on filtering success. Private messages, grades, attendance and calendar reminders bypass this announcement pipeline.
+There is no `auto` backend or cross-provider fallback. Settings survive restarts. On upgrade, the former auto preference is explicitly migrated to OpenRouter; existing local/OpenRouter choices are preserved.
+
+## Auditing
+
+The binary decision, `reason_pl`, originals, publication/load dates and per-stage provider/model records remain in SQLite. An immutable per-check decision snapshot determines excluded exports, even if a job is later reprocessed. Both buttons are available for the associated check, including when every announcement is excluded. Empty exclusions produce a clear reply. Old all-originals buttons and `/originals YYYY-MM-DD` remain supported.
+
+Previous complex-workflow records are retained for audit. Historical review items and previously delivered digests are not silently requeued or resent when this version starts. A deliberately requeued item uses the new three-stage workflow.

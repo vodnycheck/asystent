@@ -11,7 +11,7 @@ Every completed collection queues a durable Russian report, including when there
 - entries scheduled for tomorrow in Europe/Warsaw;
 - section failures, which must not appear as a successful empty result.
 
-Message and grade alerts still contain their original data and are sent only on changes. A successful report with zero grade changes does not repeat every existing grade. An announcement originals card is an export shortcut, not a Russian digest or proof that relevance processing succeeded. Held announcement titles and a short explanation are shown in the report. The full originals remain accessible, including excluded and held items.
+Message and grade alerts still contain their original data and are sent only on changes. A successful report with zero grade changes does not repeat every existing grade. An announcement originals card is an export shortcut, not a Russian digest or proof that relevance processing succeeded. Technical announcement errors are shown in the report. Both per-check export buttons remain available; excluded originals include their saved filter reasons. Historical held records remain in the audit history.
 
 Reports are stored in `collection_runs` with a run ID, UTC start/completion timestamps, source counts and section results. Their Telegram notifications use the same persistent outbox and part checkpoints as other alerts. A repeated enqueue for the same run ID does not create another notification. An uncertain Telegram response is retained for manual delivery review.
 
