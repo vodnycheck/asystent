@@ -48,7 +48,7 @@ function build(db, report) {
   else if (attendance?.status === 'ok') lines.push(`Посещаемость: новых записей ${attendance.new || 0}, исправлений ${attendance.changed || 0}.`);
   else lines.push('⚠️ Посещаемость: проверить не удалось; отсутствие новых записей не подтверждено.');
   const calendar = monitoring.calendar;
-  if (calendar?.status === 'ok') lines.push(`На завтра, ${calendar.date}: событий ${calendar.events || 0}${calendar.events ? `; новых уведомлений ${calendar.new || 0}` : ''}.`);
+  if (calendar?.status === 'ok') lines.push(`На завтра, ${calendar.date}: событий ${calendar.events || 0}${calendar.events ? `; новых записей ${calendar.new || 0}` : ''}.`);
   else lines.push('⚠️ Terminarz: проверить завтра не удалось; отсутствие событий не подтверждено.');
   if (report.processingError) lines.push('⚠️ Обработка или доставка завершилась с ошибкой. Сохранённые данные и очередь оставлены для проверки.');
   return lines.join('\n');
