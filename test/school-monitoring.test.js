@@ -52,7 +52,7 @@ test('calendar reminders dedupe per target date + full content including plain e
  assert.equal(school.saveCalendar(db,[event({text:'Edited condition only for nb'}),plain],'2026-12-18').new,1);
  const next=event({date:'2026-12-19'});
  assert.equal(school.saveCalendar(db,[next],'2026-12-19').new,1);
- assert.equal(db.prepare('SELECT count(*) n FROM telegram_notifications').get().n,4);
+ assert.equal(db.prepare('SELECT count(*) n FROM telegram_notifications').get().n,3);
  assert.ok(db.prepare("SELECT text FROM telegram_notifications WHERE text LIKE '%only for pupils%'").get());
 });
 test('identical separate calendar rows retained, repeated scrape remains idempotent',t=>{

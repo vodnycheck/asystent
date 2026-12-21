@@ -27,6 +27,8 @@ The target date is the next calendar day in Europe/Warsaw, rather than a fixed 2
 
 Calendar records and reminders are separate from announcements and bypass LLM relevance filtering. Reminders depend on the scheduled date, not the first load date. Repeated collection of the same event does not resend a confirmed reminder. A changed event can produce a new notification. With the weekday timer, Friday checks Saturday; this feature does not add a separate weekend run or a Monday preview on Friday.
 
+New calendar entries discovered in one collection are numbered and combined into one notification for tomorrow's date. Full original descriptions, conditions, metadata and links are retained. Individual source records still deduplicate independently; an unchanged collection queues nothing, and later additions or edits form another combined notification. Only text exceeding Telegram's message limit is split by the existing sender. Source rows and their combined outbox entry are committed in the same transaction.
+
 ## Private data and deployment
 
 The Docker image contains only code and public configuration. The live SQLite database, school text, collection logs, reviews and backups stay in the private `docker-data` mount. Secrets remain runtime-mounted files and must not enter source control or the image.

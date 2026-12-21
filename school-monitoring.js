@@ -189,6 +189,7 @@ function saveCalendar(db, records, date, at = loadTime.now()) {
   const queue = db.prepare('INSERT OR IGNORE INTO telegram_notifications (id,kind,source_id,fingerprint,text) VALUES (?,?,?,?,?)');
   return db.transaction(() => {
     const occurrences = new Map();
+    const newEvents = [];
     for (const record of records) {
       if (record.date !== date || !loadTime.validDate(date) || !record.text) throw new Error('Invalid calendar record');
       const fingerprint = hash([record.date, record.text, record.metadata || '']);
@@ -200,10 +201,18 @@ function saveCalendar(db, records, date, at = loadTime.now()) {
         .run(id, record.sourceId || '', date, record.text, record.metadata || '', record.link || '', fingerprint, at, at);
       stats.events++;
       if (!prior) {
-        queue.run(`school-${id}`, 'school_calendar', id, fingerprint,
-          [`📅 Terminarz Librus — на завтра, ${date}`, '', record.text, record.metadata || '', record.link || ''].filter(Boolean).join('\n'));
+        newEvents.push({ id, record });
         stats.new++;
       }
+    }
+    if (newEvents.length) {
+      const fingerprint = hash(newEvents.map(item => item.id).sort());
+      const id = `calendar-batch:${date}:${fingerprint}`;
+      const text = [`📅 Terminarz Librus — на завтра, ${date}`,
+        ...newEvents.map(({ record }, index) =>
+          [`${index + 1}. ${record.text}`, record.metadata || '', record.link || ''].filter(Boolean).join('\n'))
+      ].join('\n\n');
+      queue.run(`school-${id}`, 'school_calendar', id, fingerprint, text);
     }
     return stats;
   })();
